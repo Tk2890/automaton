@@ -6,9 +6,10 @@ memecheck: quick risk check for Solana memecoins.
     python memecheck.py --watch 10       repeat the scan every 10 minutes
     python memecheck.py --json           machine-readable output
 
-Optional: with a Helius key (env HELIUS_KEY, or helius_key in ../qlo/config.json)
-holders and token rights are checked as well: mint authority, freeze authority,
-top-10 concentration.
+Free by default over the public Solana RPC. Optional: SOLANA_RPC_URL, HELIUS_KEY
+(or helius_key in ../qlo/config.json) or BITQUERY_TOKEN for faster or fuller data.
+Also checks token rights (mint, freeze authority), top-10 concentration and
+real wallets behind recent trades.
 
 This tool finds WARNING SIGNS. It cannot predict pumps. A token with no flags
 can still go to zero. Not financial advice.
@@ -216,7 +217,9 @@ def verdict(score: int) -> str:
     return "🟡 NORMAL"  # never green: memecoins are always risky
 
 
-# ------------------------------------------------------------------ helius (optional)
+# ------------------------------------------------------------------ solana rpc (free by default)
+
+PUBLIC_RPC = "https://api.mainnet-beta.solana.com"
 
 def helius_key() -> str:
     key = os.environ.get("HELIUS_KEY", "")
@@ -232,9 +235,19 @@ def helius_key() -> str:
     return ""
 
 
+def rpc_url(key: str = "") -> str:
+    """SOLANA_RPC_URL wins, then Helius with a key, else the free public endpoint."""
+    url = os.environ.get("SOLANA_RPC_URL", "")
+    if url:
+        return url
+    if key:
+        return f"https://mainnet.helius-rpc.com/?api-key={key}"
+    return PUBLIC_RPC
+
+
 class Chain:
-    def __init__(self, key: str):
-        self.url = f"https://mainnet.helius-rpc.com/?api-key={key}"
+    def __init__(self, url: str = PUBLIC_RPC):
+        self.url = url
 
     def rpc(self, method, params):
         body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
@@ -254,7 +267,12 @@ class Chain:
             flags.append("FREEZE")
         supply = num(parsed.get("supply")) / (10 ** int(parsed.get("decimals", 0) or 0)) if parsed else 0
 
-        largest = self.rpc("getTokenLargestAccounts", [t["mint"]]).get("value", [])[:20]
+        try:
+            largest = self.rpc("getTokenLargestAccounts", [t["mint"]]).get("value", [])[:20]
+        except Exception as e:
+            # The public endpoint often rate-limits this call: rights are still checked.
+            info["top10_error"] = "Zugang limitiert" if "429" in str(e) or "Too many" in str(e) else str(e)[:60]
+            return flags, info
         if largest and supply:
             accs = self.rpc("getMultipleAccounts",
                             [[a["address"] for a in largest], {"encoding": "jsonParsed"}]).get("value", [])
@@ -321,11 +339,72 @@ class Bitquery:
         return result
 
 
+class RpcWallets:
+    """Free wallet count over any Solana RPC (default: the public endpoint).
+
+    Without an indexer we cannot read every trade, so this takes a SAMPLE: the
+    most recent successful transactions of the token, and looks at who paid for
+    each (the fee payer) and whether that wallet's token balance went up (buyer)
+    or down (seller). Few distinct wallets in many recent trades = bots.
+    """
+
+    def __init__(self, url: str = PUBLIC_RPC, sample: int = 60, pause: float = 0.12):
+        self.chain, self.sample, self.pause = Chain(url), sample, pause
+
+    def count(self, mint: str, hours: float = 1, now: float | None = None) -> dict:
+        cutoff = (now or time.time()) - hours * 3600
+        sigs = self.chain.rpc("getSignaturesForAddress", [mint, {"limit": 1000}]) or []
+        recent = [x for x in sigs if not x.get("err") and (x.get("blockTime") or 0) >= cutoff]
+        traders, buyers, sellers, trades, oldest = set(), set(), set(), 0, None
+        for x in recent[:self.sample]:
+            try:
+                tx = self.chain.rpc("getTransaction", [x["signature"], {
+                    "encoding": "jsonParsed", "maxSupportedTransactionVersion": 1}])
+            except Exception:
+                tx = None  # skip a single unreadable transaction, keep the sample going
+            time.sleep(self.pause)  # stay under the public rate limit
+            if not tx:
+                continue
+            keys = tx["transaction"]["message"]["accountKeys"]
+            payer = keys[0]["pubkey"] if isinstance(keys[0], dict) else keys[0]
+            meta = tx.get("meta") or {}
+
+            def bal(rows):
+                return sum(num((b.get("uiTokenAmount") or {}).get("uiAmount")) for b in rows or []
+                           if b.get("mint") == mint and b.get("owner") == payer)
+            delta = bal(meta.get("postTokenBalances")) - bal(meta.get("preTokenBalances"))
+            if delta == 0:
+                continue  # not a trade of this wallet
+            trades += 1
+            traders.add(payer)
+            (buyers if delta > 0 else sellers).add(payer)
+            oldest = x.get("blockTime") or oldest
+        newest = recent[0].get("blockTime") if recent else None
+        return {"traders": len(traders), "buyers": len(buyers), "sellers": len(sellers),
+                "trades": trades, "sample": True, "tx_1h": len(recent), "tx_1h_capped": len(sigs) >= 1000
+                and len(recent) == len(sigs),
+                "sample_min": round((newest - oldest) / 60, 1) if newest and oldest else 0}
+
+    def wallets(self, mints: list[str], hours: float = 1) -> dict[str, dict]:
+        out = {}
+        for m in mints:
+            try:
+                out[m] = self.count(m, hours)
+            except Exception as e:
+                print(f"! Wallet-Stichprobe {m[:8]}...: {str(e)[:60]}", file=sys.stderr)
+        return out
+
+
 def wallet_flags(t: dict) -> list[str]:
     w = t.get("wallets")
     if not w:
         return []
     f = []
+    if w.get("sample"):
+        # Sample of recent trades: under 15 % distinct wallets = the same few wallets trade over and over.
+        if w["trades"] >= 40 and w["traders"] / w["trades"] < 0.15:
+            f.append("BOT_WALLETS")
+        return f
     if w["trades"] >= 200 and w["trades"] / max(w["traders"], 1) > 15:
         f.append("BOT_WALLETS")
     if t["vol1h"] > 20_000 and w["traders"] < 15:
@@ -490,11 +569,19 @@ def print_detail(t: dict) -> None:
     if "wallets" in t:
         w = t["wallets"]
         per = w["trades"] / max(w["traders"], 1)
-        src = "Helius, Untergrenze" if w.get("capped") else ("Helius" if "capped" in w else "Bitquery")
-        print(f"Echte Wallets 1h ({src}): {w['traders']} ({w['buyers']} Käufer, {w['sellers']} Verkäufer), "
-              f"{w['trades']} Trades = {per:.1f} Trades pro Wallet")
+        if w.get("sample"):
+            more = "1000+" if w.get("tx_1h_capped") else str(w["tx_1h"])
+            print(f"Wallets (Stichprobe der letzten {w['trades']} Trades, {w['sample_min']} Min.): "
+                  f"{w['traders']} verschiedene ({w['buyers']} Käufer, {w['sellers']} Verkäufer) = "
+                  f"{per:.1f} Trades pro Wallet | Transaktionen in 1h: {more}")
+        else:
+            src = "Helius, Untergrenze" if w.get("capped") else ("Helius" if "capped" in w else "Bitquery")
+            print(f"Echte Wallets 1h ({src}): {w['traders']} ({w['buyers']} Käufer, {w['sellers']} Verkäufer), "
+                  f"{w['trades']} Trades = {per:.1f} Trades pro Wallet")
     if "top10_pct" in t:
         print(f"Top-10-Holder (ohne Pool): {t['top10_pct']}%")
+    if "top10_error" in t:
+        print(f"Top-10-Holder: nicht verfügbar ({t['top10_error']}). Prüfe die Holder auf quantumorb.app.")
     if "chain_error" in t:
         print(f"Holder-Check fehlgeschlagen: {t['chain_error']}")
     print(f"\nRisiko: {verdict(t['risk'])} ({t['risk']}/100)")
@@ -701,14 +788,20 @@ def main(argv=None) -> None:
     bad = [m for m in a.mints if not MINT_RE.match(m)]
     if bad:
         sys.exit(f"Keine gültige Solana-Adresse: {bad[0]}")
-    key = "" if a.no_chain else helius_key()
-    chain = Chain(key) if key else None
+    key = helius_key()
+    url = rpc_url(key)
+    chain = None if a.no_chain else Chain(url)
     # Wallet counting: Bitquery if a token is set, else Helius (always for single
     # tokens, for scans only with --wallets because it costs credits per token).
     bq = None if (a.no_bitquery or a.no_wallets) else bitquery_client()
-    hw = HeliusWallets(key) if (key and not a.no_wallets) else None
-    scan_wallets = bq or (hw if a.wallets else None)
-    mint_wallets = bq or hw
+    if a.no_wallets:
+        mint_wallets = scan_wallets = None
+    elif key:
+        mint_wallets = bq or HeliusWallets(key)
+        scan_wallets = bq or (HeliusWallets(key) if a.wallets else None)
+    else:  # free: sample over the public RPC; smaller sample per token in scans
+        mint_wallets = bq or RpcWallets(url)
+        scan_wallets = bq or (RpcWallets(url, sample=25) if a.wallets else None)
 
     while True:
         if a.new:
@@ -741,7 +834,7 @@ def main(argv=None) -> None:
             for t in rows:
                 print_detail(t)
             if not chain:
-                print("\n(Tipp: Mit Helius-Key (HELIUS_KEY) werden auch Holder und Mint-/Freeze-Rechte geprüft.)")
+                print("\n(Holder-Check aus: --no-chain)")
         else:
             print(f"\nStand: {time.strftime('%Y-%m-%d %H:%M')}  |  {len(rows)} Tokens"
                   + (f"  ({hidden} etablierte ausgeblendet, --all zeigt sie)" if hidden else ""))

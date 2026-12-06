@@ -46,34 +46,6 @@ Coin siehst du:
   wirbt **nicht** für den Coin.
 - Am Ende steht, wie viele der bezahlt beworbenen Coins unter 6 Stunden schon Rugpulls sind.
 
-### Echte Wallets statt Transaktionen
-
-Transaktionen sagen wenig, weil ein Bot tausende davon machen kann. memecheck kann deshalb die
-**einzelnen Wallets** zählen, die in der letzten Stunde gehandelt haben, getrennt nach Käufern und
-Verkäufern.
-
-**Über Helius (empfohlen, gleicher Key wie für den Holder-Check):**
-
-```bash
-HELIUS_KEY=dein-key python memecheck.py <TOKEN-ADRESSE>   # Einzelprüfung: zählt automatisch
-HELIUS_KEY=dein-key python memecheck.py --new --wallets   # auch beim Scan (kostet mehr Credits)
-```
-
-memecheck geht dafür bis zu 500 Transaktionen der letzten Stunde durch. Bei sehr aktiven Tokens ist
-die Zahl dann eine **Untergrenze** und wird mit `+` angezeigt (z. B. `480+`). Die Einzelprüfung kostet
-ein paar hundert Helius-Credits. Ein Scan mit `--wallets` kostet das pro Token. Das Gratis-Kontingent
-(1 Mio. Credits pro Monat) reicht für gelegentliche Scans, aber nicht für `--watch` im Minutentakt.
-
-**Über Bitquery (falls du einen Account hast):** `BITQUERY_TOKEN=ory_at_... python memecheck.py --new`.
-Das zählt alle Trades der letzten Stunde mit einer einzigen Abfrage. Ist der Token gesetzt, hat
-Bitquery Vorrang.
-
-- Spalte `Wall1h`: Anzahl der Wallets in der letzten Stunde
-- `BOT_WALLETS`: mindestens 200 Trades, aber über 15 Trades pro Wallet, also eine Bot-Farm
-- `FEW_HOLDERS`: über 20 K $ Volumen, aber weniger als 15 Wallets
-
-Mit `--no-wallets` schaltest du die Zählung ab.
-
 ### Selbst nachschauen: Kommentare und X im Browser (`--open`)
 
 ```bash
@@ -97,33 +69,47 @@ Wie viel auf X oder Telegram über einen Coin geredet wird, misst memecheck nich
 Die Token-Adresse (Mint) findest du auf DexScreener oder Pump.fun. Bei Pump.fun-Tokens endet sie meist
 auf `pump`.
 
-### Mit Holder-Check (empfohlen)
+### Holder-Check und echte Wallets: kostenlos, ohne Key
 
-Mit einem kostenlosen [Helius](https://dashboard.helius.dev)-Key prüft memecheck bei der Einzelprüfung
-zusätzlich, ob der Ersteller neue Tokens drucken oder Wallets einfrieren kann und wie viel die
-Top-10-Wallets halten. Der Liquiditätspool wird dabei herausgerechnet.
+memecheck fragt dafür den **öffentlichen Solana-Zugang** ab (`api.mainnet-beta.solana.com`). Du brauchst
+keinen Account. Bei der Einzelprüfung (`python memecheck.py <TOKEN-ADRESSE>`) prüft es automatisch:
 
-```bash
-HELIUS_KEY=dein-key python memecheck.py <TOKEN-ADRESSE>
-```
+- **Rechte des Erstellers:** Kann er neue Tokens drucken (`MINT_AUTH`) oder Wallets einfrieren (`FREEZE`)?
+- **Echte Wallets:** eine Stichprobe der letzten 60 Trades. Wie viele verschiedene Wallets stecken
+  dahinter, wie viele Käufer und wie viele Verkäufer? Handeln immer dieselben wenigen Wallets, gibt es
+  `BOT_WALLETS`. Transaktionen, bei denen eine Wallet in einem Rutsch kauft und wieder verkauft
+  (Arbitrage-Bots), zählen nicht als Trades.
+- **Top-10-Holder:** Diese Abfrage sperrt der öffentliche Zugang oft („Zugang limitiert“). Dann zeigt
+  memecheck das an. Prüfe die Holder in dem Fall auf [quantumorb.app](https://quantumorb.app).
 
-Wenn du [qlo](../qlo) eingerichtet hast, wird der Key automatisch aus `../qlo/config.json` gelesen.
-Beim Trend-Scan ist der Holder-Check absichtlich aus, damit keine Helius-Credits verbraucht werden.
+Eine Einzelprüfung dauert etwa 30 Sekunden, weil der öffentliche Zugang langsam abgefragt werden muss.
+Beim Scan zählt `--wallets` die Wallets auch für alle Tokens (25er-Stichprobe). Das dauert mehrere
+Minuten.
+
+**Optional schneller und vollständiger:**
+- `SOLANA_RPC_URL=https://...`: ein eigener RPC-Zugang (z. B. ein Gratis-Plan bei einem RPC-Anbieter)
+- `HELIUS_KEY=...`: Helius mit vollständiger Wallet-Zählung der letzten Stunde
+- `BITQUERY_TOKEN=...`: Bitquery, alle Trades der letzten Stunde in einer Abfrage
+
+Mit `--no-chain` lässt du Rechte und Holder aus, mit `--no-wallets` die Wallet-Zählung.
 
 ## Die Flags
 
 | Flag | Punkte | Bedeutung |
 |---|---|---|
 | `RUG` | 60 | Kurs eingebrochen (1h ≤ −70 % oder 6h ≤ −85 %) oder Liquidität weg |
-| `MINT_AUTH` | 40 | Der Ersteller kann neue Tokens drucken *(nur mit Helius)* |
-| `FREEZE` | 40 | Der Ersteller kann Wallets einfrieren *(nur mit Helius)* |
+| `MINT_AUTH` | 40 | Der Ersteller kann neue Tokens drucken *(Einzelprüfung)* |
+| `FREEZE` | 40 | Der Ersteller kann Wallets einfrieren *(Einzelprüfung)* |
 | `WASH` | 30 | 24h-Volumen größer als das 20-Fache der Marktkapitalisierung: Bot- bzw. Wash-Trading |
 | `BOTSPAM` | 30 | Mehr als 2.000 Trades pro Stunde mit unter 5 $ pro Trade: Bots pushen das Ranking |
-| `TOP10` | 25 | Top-10-Wallets halten über 30 % (ohne Pool) *(nur mit Helius)* |
+| `TOP10` | 25 | Top-10-Wallets halten über 30 % (ohne Pool) *(Einzelprüfung, wenn der Zugang es erlaubt)* |
 | `THIN_LIQ` | 20 | Liquidität unter 5 % der Marktkapitalisierung |
 | `DUMPING` | 20 | 1h ≤ −20 % oder 6h ≤ −40 % |
 | `LATE` | 15 | Über +300 % in 24 h: der Pump ist vermutlich schon gelaufen |
 | `COPYCAT` | 15 | Mehrere Tokens mit gleichem Namen |
+| `BOT_WALLETS` | 25 | Immer dieselben wenigen Wallets handeln: Bot-Farm statt echter Käufer *(Einzelprüfung)* |
+| `FEW_HOLDERS` | 15 | Über 20 K $ Volumen, aber weniger als 15 Wallets *(nur mit Helius oder Bitquery)* |
+| `BORROWED_X` | 10 | Profil verlinkt den Tweet eines fremden Accounts statt eines eigenen (`--new`) |
 | `SELLERS` | 10 | Deutlich mehr Verkäufe als Käufe in der letzten Stunde |
 | `NEW` | 10 | Jünger als 2 Stunden |
 | `TINY` | 10 | Unter 5.000 $ Volumen in 24 h |
@@ -141,7 +127,8 @@ Kaufempfehlung**.
 
 - [GeckoTerminal](https://www.geckoterminal.com): Solana-Trend-Pools der letzten Stunde
 - [DexScreener](https://dexscreener.com): Marktdaten und Boosts (bezahlte Werbung)
-- [Helius](https://helius.dev) (optional): Rechte des Erstellers und Holder
+- Öffentlicher Solana-Zugang (kostenlos): Rechte des Erstellers, Holder, Wallet-Stichprobe
+- Optional: eigener RPC, [Helius](https://helius.dev) oder [Bitquery](https://bitquery.io) für mehr Tempo bzw. vollständigere Zahlen
 
 Alle Zahlen sind Momentaufnahmen und können in Minuten veraltet sein.
 

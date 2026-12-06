@@ -273,5 +273,75 @@ class HeliusWalletTests(unittest.TestCase):
         self.assertEqual(mc.wallets_col(t), "3+")
 
 
+def rpc_tx(payer, pre, post, mint=MINT):
+    bal = lambda amt: [{"mint": mint, "owner": payer, "uiTokenAmount": {"uiAmount": amt}}] if amt is not None else []
+    return {"transaction": {"message": {"accountKeys": [{"pubkey": payer}, {"pubkey": "x"}]}},
+            "meta": {"preTokenBalances": bal(pre), "postTokenBalances": bal(post)}}
+
+
+class FakeRpcChain:
+    def __init__(self, sigs, txs):
+        self.sigs, self.txs = sigs, txs
+
+    def rpc(self, method, params):
+        if method == "getSignaturesForAddress":
+            return self.sigs
+        if method == "getTransaction":
+            tx = self.txs[params[0]]
+            if tx == "boom":
+                raise RuntimeError("Transaction version (2) is not supported")
+            return tx
+        raise AssertionError(method)
+
+
+class RpcWalletTests(unittest.TestCase):
+    NOW = 1_000_000
+
+    def make(self, txs, extra_sigs=()):
+        sigs = [{"signature": k, "blockTime": self.NOW - 10 * i, "err": None} for i, k in enumerate(txs)]
+        sigs += list(extra_sigs)
+        rw = mc.RpcWallets(sample=60, pause=0)
+        rw.chain = FakeRpcChain(sigs, txs)
+        return rw.count(MINT, now=self.NOW)
+
+    def test_buyers_sellers_and_skips(self):
+        r = self.make({
+            "a": rpc_tx("A", None, 100),     # buy (new token account)
+            "b": rpc_tx("B", 50, 0),         # sell
+            "c": rpc_tx("A", 100, 150),      # A buys again
+            "d": rpc_tx("C", 10, 10),        # no change: arbitrage / not a trade
+            "e": "boom",                     # unreadable: skipped, sample continues
+        }, extra_sigs=[{"signature": "old", "blockTime": self.NOW - 7200, "err": None},
+                       {"signature": "fail", "blockTime": self.NOW - 5, "err": {"x": 1}}])
+        self.assertEqual((r["traders"], r["buyers"], r["sellers"], r["trades"]), (2, 1, 1, 3))
+        self.assertEqual(r["tx_1h"], 5)
+        self.assertTrue(r["sample"])
+
+    def test_bot_farm_in_sample(self):
+        txs = {f"s{i}": rpc_tx(f"bot{i % 3}", 0, 1) for i in range(50)}
+        r = self.make(txs)
+        t = {"wallets": r, "vol1h": 50_000}
+        self.assertEqual(mc.wallet_flags(t), ["BOT_WALLETS"])
+
+    def test_real_crowd_in_sample(self):
+        txs = {f"s{i}": rpc_tx(f"w{i}", 0, 1) for i in range(50)}
+        self.assertEqual(mc.wallet_flags({"wallets": self.make(txs), "vol1h": 50_000}), [])
+
+
+class RpcUrlTests(unittest.TestCase):
+    def test_priority(self):
+        import os
+        old = os.environ.pop("SOLANA_RPC_URL", None)
+        try:
+            self.assertEqual(mc.rpc_url(""), mc.PUBLIC_RPC)
+            self.assertIn("helius", mc.rpc_url("k"))
+            os.environ["SOLANA_RPC_URL"] = "https://my.rpc"
+            self.assertEqual(mc.rpc_url("k"), "https://my.rpc")
+        finally:
+            os.environ.pop("SOLANA_RPC_URL", None)
+            if old:
+                os.environ["SOLANA_RPC_URL"] = old
+
+
 if __name__ == "__main__":
     unittest.main()
