@@ -116,7 +116,7 @@ Mit `--no-chain` lässt du Rechte und Holder aus, mit `--no-wallets` die Wallet-
 | `BORROWED_X` | 10 | Profil verlinkt den Tweet eines fremden Accounts statt eines eigenen (`--new`) |
 | `BUNDLED` | 25 | Beim Start kauften 3+ fremde Wallets im selben Block: gebündelter Start *(Einzelprüfung)* |
 | `DEV_HOLDS` | 20 | Der Ersteller hält noch über 5 % aller Tokens *(Einzelprüfung)* |
-| `DEV_EXITED` | 20 | Der Ersteller hat seine Start-Tokens (mindestens 0,5 %) schon zu über 90 % verkauft, und der Coin ist jünger als 2 Tage *(Einzelprüfung)* |
+| `DEV_EXITED` | 20 | Der Ersteller hat seine Start-Tokens (mindestens 0,5 %) schon zu über 90 % verkauft, und der Coin ist jünger als 2 Tage. Entfällt bei Community-Takeovers *(Einzelprüfung)* |
 | `SNIPED` | 5 | 1–2 fremde Wallets kauften schon im Startblock mit *(Einzelprüfung)* |
 | `SELLERS` | 10 | Deutlich mehr Verkäufe als Käufe in der letzten Stunde |
 | `NEW` | 10 | Jünger als 2 Stunden |
@@ -124,6 +124,7 @@ Mit `--no-chain` lässt du Rechte und Holder aus, mit `--no-wallets` die Wallet-
 | `CURVE` | 10 | Noch auf der Bonding-Curve, Liquidität unbekannt |
 | `BOOSTED` | 5 | Bezahlte Werbung auf DexScreener |
 | `NO_SOCIALS` | 5 | Keine Socials oder Website hinterlegt |
+| `CTO` | 0 | Community-Takeover auf DexScreener: Die Community führt den Coin weiter. Ein ausgestiegener Ersteller ist hier normal, deshalb kein `DEV_EXITED` |
 
 Die Punkte werden addiert (maximal 100): **ab 60 🔴 HOCH**, **ab 30 🟠 ERHÖHT**, sonst 🟡 NORMAL.
 

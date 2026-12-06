@@ -403,6 +403,23 @@ class LaunchTests(unittest.TestCase):
         c = LaunchChain([("create", 100, "DEV", 0), ("b1", 100, "X1", 10)], dev_now=0)
         self.assertEqual(c.launch(MINT, supply=1e9)[0], ["SNIPED"])
 
+    def test_cto_exempts_dev_exited(self):
+        class ExitChain:
+            def check(self, t):
+                return ["DEV_EXITED"], {"dev_pct": 0.0}
+        orig = mc.pairs_for
+        mc.pairs_for = lambda mints: [pair()]
+        try:
+            normal = mc.analyze([MINT], set(), ExitChain())[0]
+            cto = mc.analyze([MINT], set(), ExitChain(), cto={MINT})[0]
+        finally:
+            mc.pairs_for = orig
+        self.assertIn("DEV_EXITED", normal["flags"])
+        self.assertNotIn("DEV_EXITED", cto["flags"])
+        self.assertIn("CTO", cto["flags"])
+        self.assertTrue(cto["dev_exited_cto"])
+        self.assertEqual(cto["risk"], normal["risk"] - 20)
+
     def test_too_old_to_reach_launch(self):
         c = LaunchChain([("create", 100, "DEV", 0)], dev_now=0, pages=99)
         flags, info = c.launch(MINT, supply=1e9, max_pages=3)

@@ -71,6 +71,7 @@ FLAGS = {
     "DEV_HOLDS":  (20, "Der Ersteller hält noch über 5 % aller Tokens und kann jederzeit verkaufen"),
     "SNIPED":     (5,  "1-2 Wallets kauften schon im Startblock mit (Sniper)"),
     "DEV_EXITED": (20, "Der Ersteller hat seine Start-Tokens schon fast komplett verkauft (junger Coin)"),
+    "CTO":        (0,  "Community-Takeover: die Community führt den Coin, ein ausgestiegener Ersteller ist hier normal"),
     "BOT_WALLETS": (25, "Wenige Wallets machen sehr viele Trades: Bot-Farm statt echter Käufer"),
     "FEW_HOLDERS": (15, "Kaum echte Wallets handeln, trotz Volumen"),
     "NO_SOCIALS": (5,  "Keine Socials hinterlegt"),
@@ -573,8 +574,19 @@ class HeliusWallets:
         return out
 
 
+def cto_mints() -> set[str]:
+    """Solana mints with a DexScreener community takeover."""
+    try:
+        return {c["tokenAddress"] for c in get_json(DS_CTO) or []
+                if c.get("chainId") == "solana" and c.get("tokenAddress")}
+    except Exception as e:
+        print(f"! Community-Takeovers nicht erreichbar: {e}", file=sys.stderr)
+        return set()
+
+
 def analyze(mints: list[str], boosted: set[str], chain: Chain | None = None,
-            wallets_src=None) -> list[dict]:
+            wallets_src=None, cto: set[str] | None = None) -> list[dict]:
+    cto = cto or set()
     mints = [m for m in dict.fromkeys(mints) if m not in SKIP]
     pairs = pairs_for(mints)
     out = []
@@ -585,6 +597,9 @@ def analyze(mints: list[str], boosted: set[str], chain: Chain | None = None,
         t["flags"] = market_flags(t)
         if m in boosted:
             t["flags"].append("BOOSTED")
+        if m in cto:
+            t["cto"] = True
+            t["flags"].append("CTO")
         out.append(t)
     if wallets_src and out:
         try:
@@ -607,6 +622,10 @@ def analyze(mints: list[str], boosted: set[str], chain: Chain | None = None,
         if chain:
             try:
                 f, info = chain.check(t)
+                if t.get("cto") and "DEV_EXITED" in f:
+                    # Community took over: the original dev leaving is expected.
+                    f = [x for x in f if x != "DEV_EXITED"]
+                    info["dev_exited_cto"] = True
                 t["flags"] += f
                 t.update(info)
             except Exception as e:
@@ -675,6 +694,8 @@ def print_detail(t: dict) -> None:
         dev = (f"hält jetzt {t['dev_pct']} % (beim Start gekauft: {t['dev_initial_pct']} %)"
                if "dev_pct" in t else "Bestand unbekannt")
         print(f"Start: {t['launch_buyers']} fremde Wallet(s) im Startblock | Ersteller {t['creator'][:6]}… {dev}")
+        if t.get("dev_exited_cto"):
+            print("       Ersteller ist ausgestiegen, aber der Coin ist ein Community-Takeover: kein DEV_EXITED.")
     elif "launch_error" in t:
         print(f"Start-Check: nicht möglich ({t['launch_error']})")
     if "top10_error" in t:
@@ -806,7 +827,8 @@ def fetch_promotions() -> dict[str, dict]:
 def analyze_new(promo: dict[str, dict], min_vol24: float = 3000, wallets_src=None) -> list[dict]:
     boosted = {m for m, e in promo.items() if e["boost"]}
     rows = []
-    for t in analyze(list(promo), boosted, wallets_src=wallets_src):
+    cto = {m for m, e in promo.items() if e["cto"]}
+    for t in analyze(list(promo), boosted, wallets_src=wallets_src, cto=cto):
         if established(t) or t["vol24"] < min_vol24:
             continue
         e = promo[t["mint"]]
@@ -917,12 +939,13 @@ def main(argv=None) -> None:
             continue
         boosted = set(boosted_mints())
         if a.mints:
-            rows = analyze(a.mints, boosted, chain, mint_wallets)
+            rows = analyze(a.mints, boosted, chain, mint_wallets, cto=cto_mints())
             if not rows:
                 print("Kein Handelspaar auf DexScreener gefunden.")
         else:
             # Holder check for the whole list would burn Helius credits: only with explicit mints.
-            rows = analyze(trending_mints() + list(boosted), boosted, None, scan_wallets)
+            rows = analyze(trending_mints() + list(boosted), boosted, None, scan_wallets,
+                           cto=cto_mints())
             hidden = 0 if a.all else sum(established(t) for t in rows)
             rows = rows if a.all else [t for t in rows if not established(t)]
         if a.json:
