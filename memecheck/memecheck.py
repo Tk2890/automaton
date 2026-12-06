@@ -23,10 +23,14 @@ import argparse
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+import webbrowser
 from collections import Counter
 from pathlib import Path
 
@@ -317,8 +321,7 @@ def print_table(rows: list[dict]) -> None:
         print(f"{t['symbol'][:10]:<11}{age(t['age_h']):>6}{money(t['mcap']):>8}{money(t['liq']):>7}"
               f"{money(t['vol1h']):>7}{t['ch1h']:>7.0f}{t['ch24']:>8.0f}  {verdict(t['risk']):<11} "
               f"{','.join(t['flags']) or '-'}")
-    clean = [t for t in rows if t["risk"] < 30 and t["vol1h"] > 10_000 and t["ch1h"] > 0
-             and not established(t)]
+    clean = momentum_candidates(rows)
     print("\nMomentum mit wenigen Warnsignalen (keine Empfehlung, nur ein Startpunkt für eigene Recherche):")
     for t in clean[:5] or []:
         print(f"  {t['symbol']:<10} {t['url']}")
@@ -342,6 +345,58 @@ def print_detail(t: dict) -> None:
         print(f"  ⚠ {f}: {FLAGS[f][1]}")
     if not t["flags"]:
         print("  Keine Warnsignale gefunden. Das heißt NICHT, dass der Token sicher ist.")
+    print("\nSelbst nachschauen (mit --open im Browser):")
+    for label, url in research_links(t):
+        print(f"  {label:<22} {url}")
+
+
+# ------------------------------------------------------------------ --open: research in the browser
+
+def momentum_candidates(rows: list[dict]) -> list[dict]:
+    return [t for t in sorted(rows, key=lambda t: (t["risk"], -t["vol1h"]))
+            if t["risk"] < 30 and t["vol1h"] > 10_000 and t["ch1h"] > 0 and not established(t)]
+
+
+def promoted_candidates(rows: list[dict]) -> list[dict]:
+    calm = [t for t in rows if t["risk"] < 30 and (t.get("profile") or t.get("boost") or t.get("cto"))
+            and not {"RUG", "DUMPING"} & set(t["flags"])]
+    return sorted(calm, key=lambda t: -t["vol24"])
+
+
+def research_links(t: dict) -> list[tuple[str, str]]:
+    """Pages where people talk about the coin. Read them yourself, logged in as you."""
+    q = urllib.parse.quote
+    links = []
+    if t["mint"].endswith("pump"):
+        links.append(("Pump.fun (Kommentare)", f"https://pump.fun/coin/{t['mint']}"))
+    links.append(("X: Contract-Adresse", f"https://x.com/search?q={q(t['mint'])}&f=live"))
+    sym = re.sub(r"[^0-9A-Za-z_]", "", t.get("symbol", ""))
+    if sym:
+        links.append((f"X: ${sym}", f"https://x.com/search?q={q('$' + sym)}&f=live"))
+    links.append(("DexScreener (Chart)", t["url"]))
+    return links
+
+
+def open_url(url: str) -> bool:
+    if shutil.which("termux-open-url"):  # Android / Termux
+        return subprocess.run(["termux-open-url", url], check=False).returncode == 0
+    return webbrowser.open_new_tab(url)
+
+
+def open_research(targets: list[dict], opened: set[str]) -> None:
+    """Open the research pages for coins not opened yet in this run."""
+    todo = [t for t in targets if t["mint"] not in opened]
+    if not todo:
+        print("\n(--open: keine neuen Coins zum Öffnen)")
+        return
+    print(f"\nÖffne Recherche-Seiten für {len(todo)} Coin(s) im Browser ...")
+    for t in todo:
+        opened.add(t["mint"])
+        for label, url in research_links(t):
+            if not open_url(url):
+                print(f"  ! Browser nicht erreichbar, Link selbst öffnen: {url}")
+            time.sleep(0.4)
+        print(f"  {t['symbol']}: {', '.join(label for label, _ in research_links(t))}")
 
 
 # ------------------------------------------------------------------ --new: promotion
@@ -457,10 +512,9 @@ def print_new(rows: list[dict]) -> None:
     borrowed = [t for t in rows if "BORROWED_X" in t["flags"]]
     if borrowed:
         print(f"{len(borrowed)} Profile verlinken einen fremden Tweet. Das ist KEINE Werbung durch diesen Account.")
-    calm = [t for t in rows if t["risk"] < 30 and (t["profile"] or t["boost"] or t["cto"])
-            and not {"RUG", "DUMPING"} & set(t["flags"])]
+    calm = promoted_candidates(rows)
     print("\nBeworben und (noch) wenige Warnsignale (keine Empfehlung):")
-    for t in sorted(calm, key=lambda t: -t["vol24"])[:6]:
+    for t in calm[:6]:
         print(f"  {t['symbol']:<10} {promo_text(t):<14} {t['x_text']:<24} {t['url']}")
     if not calm:
         print("  keiner")
@@ -477,7 +531,11 @@ def main(argv=None) -> None:
     ap.add_argument("--all", action="store_true", help="auch etablierte Coins (RAY, JLP ...) zeigen")
     ap.add_argument("--new", action="store_true",
                     help="neue und beworbene Coins: wer bezahlt, CTO, wohin der X-Link führt")
+    ap.add_argument("--open", nargs="?", type=int, const=3, metavar="N",
+                    help="Recherche-Seiten (Pump.fun-Kommentare, X-Suche, Chart) im Browser öffnen; "
+                         "bei Scans für die Top N Kandidaten (Standard 3)")
     a = ap.parse_args(argv)
+    opened: set[str] = set()
 
     bad = [m for m in a.mints if not MINT_RE.match(m)]
     if bad:
@@ -493,6 +551,8 @@ def main(argv=None) -> None:
             else:
                 print(f"\nStand: {time.strftime('%Y-%m-%d %H:%M')}  |  {len(rows)} neue/beworbene Tokens")
                 print_new(rows)
+                if a.open:
+                    open_research(promoted_candidates(rows)[:a.open], opened)
                 print("\nKein Finanzrat. Memecoins können jederzeit auf null fallen.")
             if not a.watch:
                 break
@@ -519,6 +579,8 @@ def main(argv=None) -> None:
             print(f"\nStand: {time.strftime('%Y-%m-%d %H:%M')}  |  {len(rows)} Tokens"
                   + (f"  ({hidden} etablierte ausgeblendet, --all zeigt sie)" if hidden else ""))
             print_table(rows)
+        if a.open and not a.json:
+            open_research(rows if a.mints else momentum_candidates(rows)[:a.open], opened)
         if not a.json:
             print("\nKein Finanzrat. Memecoins können jederzeit auf null fallen.")
         if not a.watch:

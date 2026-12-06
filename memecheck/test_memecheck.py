@@ -128,5 +128,32 @@ class NewModeTests(unittest.TestCase):
         self.assertEqual(mc.promo_text(rows[0]), "Profil")
 
 
+class OpenTests(unittest.TestCase):
+    def test_research_links(self):
+        t = mc.summarize(MINT, [pair()], NOW)
+        t["symbol"] = "$TE ST!"
+        links = dict(mc.research_links(t))
+        self.assertEqual(links["Pump.fun (Kommentare)"], f"https://pump.fun/coin/{MINT}")
+        self.assertIn(f"q={MINT}", links["X: Contract-Adresse"])
+        self.assertEqual(links["X: $TEST"], "https://x.com/search?q=%24TEST&f=live")
+
+    def test_no_pumpfun_link_for_other_tokens(self):
+        t = {"mint": "So11111111111111111111111111111111111111112", "symbol": "X", "url": "u"}
+        self.assertNotIn("Pump.fun (Kommentare)", dict(mc.research_links(t)))
+
+    def test_each_coin_opened_once(self):
+        t = mc.summarize(MINT, [pair()], NOW)
+        calls, orig = [], mc.open_url
+        mc.open_url = lambda u: calls.append(u) or True
+        orig_sleep, mc.time.sleep = mc.time.sleep, lambda s: None
+        try:
+            opened = set()
+            mc.open_research([t], opened)
+            mc.open_research([t], opened)  # --watch: second round opens nothing
+        finally:
+            mc.open_url, mc.time.sleep = orig, orig_sleep
+        self.assertEqual(len(calls), 4)
+
+
 if __name__ == "__main__":
     unittest.main()

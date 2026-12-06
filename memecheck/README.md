@@ -46,6 +46,23 @@ Coin siehst du:
   wirbt **nicht** für den Coin.
 - Am Ende steht, wie viele der bezahlt beworbenen Coins unter 6 Stunden schon Rugpulls sind.
 
+### Selbst nachschauen: Kommentare und X im Browser (`--open`)
+
+```bash
+python memecheck.py --new --open        # Top 3 beworbene Kandidaten öffnen
+python memecheck.py --open 5            # Top 5 aus dem Trend-Scan öffnen
+python memecheck.py <TOKEN-ADRESSE> --open
+```
+
+Öffnet für jeden Coin vier Tabs: die **Pump.fun-Seite mit den Kommentaren**, die **X-Live-Suche nach der
+Contract-Adresse** (wer den Coin wirklich postet), die **X-Suche nach `$SYMBOL`** und den
+**DexScreener-Chart**. Du liest dort selbst, eingeloggt mit deinem eigenen Account. Auf Android (Termux)
+geht das über `termux-open-url` (`pkg install termux-api` plus die App „Termux:API“). Ohne Browser gibt
+memecheck die Links aus. Mit `--watch` wird jeder Coin nur einmal geöffnet.
+
+Tipp: Die Suche nach der Contract-Adresse ist aussagekräftiger als die nach `$SYMBOL`, weil viele
+Tokens dasselbe Symbol haben.
+
 Wie viel auf X oder Telegram über einen Coin geredet wird, misst memecheck nicht. Die frühere
 öffentliche Pump.fun-Schnittstelle für Kommentare verlangt inzwischen eine Anmeldung.
 
