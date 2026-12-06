@@ -343,5 +343,58 @@ class RpcUrlTests(unittest.TestCase):
                 os.environ["SOLANA_RPC_URL"] = old
 
 
+class LaunchChain(mc.Chain):
+    """First transactions of a token: slot 100 = creation slot."""
+    def __init__(self, launch, dev_now, pages=1):
+        self.launch_txs, self.dev_now, self.pages, self.page_calls = launch, dev_now, pages, 0
+
+    def rpc(self, method, params):
+        if method == "getSignaturesForAddress":
+            self.page_calls += 1
+            if self.page_calls < self.pages:
+                return [{"signature": f"p{i}", "slot": 999, "err": None} for i in range(1000)]
+            later = [{"signature": "late", "slot": 150, "err": None}]
+            first = [{"signature": sig, "slot": slot, "err": None} for sig, slot, _, _ in self.launch_txs]
+            return later + list(reversed(first))  # newest first, creation last
+        if method == "getTransaction":
+            sig = params[0]
+            for s, slot, payer, delta in self.launch_txs:
+                if s == sig:
+                    return rpc_tx(payer, 0, delta) if delta else rpc_tx(payer, 0, 0)
+            raise AssertionError(sig)
+        if method == "getTokenAccountsByOwner":
+            return {"value": [{"account": {"data": {"parsed": {"info": {"tokenAmount": {"uiAmount": self.dev_now}}}}}}]}
+        raise AssertionError(method)
+
+
+class LaunchTests(unittest.TestCase):
+    def test_bundle_and_dev_holding(self):
+        c = LaunchChain([("create", 100, "DEV", 50_000_000), ("b1", 100, "X1", 10), ("b2", 100, "X2", 10),
+                         ("b3", 100, "X3", 10), ("next", 101, "Y", 10)], dev_now=60_000_000)
+        flags, info = c.launch(MINT, supply=1_000_000_000)
+        self.assertEqual(info["creator"], "DEV")
+        self.assertEqual(info["launch_buyers"], 3)  # Y bought in a later slot: not counted
+        self.assertIn("BUNDLED", flags)
+        self.assertEqual(info["dev_initial_pct"], 5.0)
+        self.assertEqual(info["dev_pct"], 6.0)
+        self.assertIn("DEV_HOLDS", flags)
+
+    def test_clean_launch(self):
+        c = LaunchChain([("create", 100, "DEV", 20_000_000), ("next", 102, "Y", 10)], dev_now=0)
+        flags, info = c.launch(MINT, supply=1_000_000_000)
+        self.assertEqual(flags, [])
+        self.assertEqual(info["dev_pct"], 0)
+
+    def test_snipers(self):
+        c = LaunchChain([("create", 100, "DEV", 0), ("b1", 100, "X1", 10)], dev_now=0)
+        self.assertEqual(c.launch(MINT, supply=1e9)[0], ["SNIPED"])
+
+    def test_too_old_to_reach_launch(self):
+        c = LaunchChain([("create", 100, "DEV", 0)], dev_now=0, pages=99)
+        flags, info = c.launch(MINT, supply=1e9, max_pages=3)
+        self.assertEqual(flags, [])
+        self.assertIn("launch_error", info)
+
+
 if __name__ == "__main__":
     unittest.main()

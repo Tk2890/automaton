@@ -67,6 +67,9 @@ FLAGS = {
     "NEW":        (10, "Jünger als 2 Stunden"),
     "BOOSTED":    (5,  "Bezahlte Werbung auf DexScreener"),
     "BORROWED_X": (10, "Profil verlinkt den Tweet eines fremden Accounts statt eines eigenen"),
+    "BUNDLED":    (25, "Beim Start kauften 3+ Wallets im selben Block: gebündelter Start, typisch für Rugpulls"),
+    "DEV_HOLDS":  (20, "Der Ersteller hält noch über 5 % aller Tokens und kann jederzeit verkaufen"),
+    "SNIPED":     (5,  "1-2 Wallets kauften schon im Startblock mit (Sniper)"),
     "BOT_WALLETS": (25, "Wenige Wallets machen sehr viele Trades: Bot-Farm statt echter Käufer"),
     "FEW_HOLDERS": (15, "Kaum echte Wallets handeln, trotz Volumen"),
     "NO_SOCIALS": (5,  "Keine Socials hinterlegt"),
@@ -257,6 +260,17 @@ class Chain:
         return out["result"]
 
     def check(self, t: dict) -> tuple[list[str], dict]:
+        """Rights, launch (bundle/dev) and holder concentration."""
+        flags, info = self._rights_and_holders(t)
+        try:
+            f, i = self.launch(t["mint"], info.get("supply", 0))
+            flags += f
+            info.update(i)
+        except Exception as e:
+            info["launch_error"] = str(e)[:60]
+        return flags, info
+
+    def _rights_and_holders(self, t: dict) -> tuple[list[str], dict]:
         """Rights and holder concentration. Pool accounts are excluded."""
         flags, info = [], {}
         mint_acc = self.rpc("getAccountInfo", [t["mint"], {"encoding": "jsonParsed"}])
@@ -266,6 +280,7 @@ class Chain:
         if parsed.get("freezeAuthority"):
             flags.append("FREEZE")
         supply = num(parsed.get("supply")) / (10 ** int(parsed.get("decimals", 0) or 0)) if parsed else 0
+        info["supply"] = supply
 
         try:
             largest = self.rpc("getTokenLargestAccounts", [t["mint"]]).get("value", [])[:20]
@@ -287,6 +302,75 @@ class Chain:
             info["top10_pct"] = round(top10, 1)
             if top10 > 30:
                 flags.append("TOP10")
+        return flags, info
+
+    def _payer_delta(self, signature: str, mint: str) -> tuple[str, float]:
+        tx = self.rpc("getTransaction", [signature, {"encoding": "jsonParsed",
+                                                     "maxSupportedTransactionVersion": 1}])
+        if not tx:
+            return "", 0.0
+        keys = tx["transaction"]["message"]["accountKeys"]
+        payer = keys[0]["pubkey"] if isinstance(keys[0], dict) else keys[0]
+        meta = tx.get("meta") or {}
+
+        def bal(rows):
+            return sum(num((b.get("uiTokenAmount") or {}).get("uiAmount")) for b in rows or []
+                       if b.get("mint") == mint and b.get("owner") == payer)
+        return payer, bal(meta.get("postTokenBalances")) - bal(meta.get("preTokenBalances"))
+
+    def launch(self, mint: str, supply: float, max_pages: int = 25) -> tuple[list[str], dict]:
+        """Bundle and dev check, the two checks every memecoin trading guide names.
+
+        Pages back to the token's very first transactions. Wallets other than the
+        creator that bought in the creation slot = bundle (3+) or snipers (1-2).
+        The creator is the fee payer of the first transaction; how much does that
+        wallet still hold?
+        """
+        flags, info = [], {}
+        before, oldest = None, []
+        for _ in range(max_pages):
+            opts = {"limit": 1000}
+            if before:
+                opts["before"] = before
+            res = self.rpc("getSignaturesForAddress", [mint, opts]) or []
+            if not res:
+                break
+            oldest, before = res, res[-1]["signature"]
+            if len(res) < 1000:
+                break
+        else:
+            info["launch_error"] = "zu viele Transaktionen, Start nicht erreichbar"
+            return flags, info
+        if not oldest:
+            return flags, info
+        first = oldest[-1]
+        slot = first.get("slot")
+        launch_txs = [x for x in reversed(oldest) if x.get("slot") == slot and not x.get("err")][:25]
+        creator, buyers, dev_initial = "", set(), 0.0
+        for i, x in enumerate(launch_txs):
+            payer, delta = self._payer_delta(x["signature"], mint)
+            if i == 0:
+                creator = payer
+            if payer == creator:
+                dev_initial += max(delta, 0)
+            elif delta > 0:
+                buyers.add(payer)
+        info["creator"] = creator
+        info["launch_buyers"] = len(buyers)
+        if len(buyers) >= 3:
+            flags.append("BUNDLED")
+        elif buyers:
+            flags.append("SNIPED")
+        if creator and supply:
+            accs = self.rpc("getTokenAccountsByOwner", [creator, {"mint": mint},
+                                                        {"encoding": "jsonParsed"}]) or {}
+            held = sum(num(((a.get("account") or {}).get("data") or {}).get("parsed", {})
+                           .get("info", {}).get("tokenAmount", {}).get("uiAmount"))
+                       for a in accs.get("value") or [])
+            info["dev_pct"] = round(held / supply * 100, 2)
+            info["dev_initial_pct"] = round(dev_initial / supply * 100, 2)
+            if info["dev_pct"] > 5:
+                flags.append("DEV_HOLDS")
         return flags, info
 
 
@@ -580,6 +664,12 @@ def print_detail(t: dict) -> None:
                   f"{w['trades']} Trades = {per:.1f} Trades pro Wallet")
     if "top10_pct" in t:
         print(f"Top-10-Holder (ohne Pool): {t['top10_pct']}%")
+    if "creator" in t:
+        dev = (f"hält jetzt {t['dev_pct']} % (beim Start gekauft: {t['dev_initial_pct']} %)"
+               if "dev_pct" in t else "Bestand unbekannt")
+        print(f"Start: {t['launch_buyers']} fremde Wallet(s) im Startblock | Ersteller {t['creator'][:6]}… {dev}")
+    elif "launch_error" in t:
+        print(f"Start-Check: nicht möglich ({t['launch_error']})")
     if "top10_error" in t:
         print(f"Top-10-Holder: nicht verfügbar ({t['top10_error']}). Prüfe die Holder auf quantumorb.app.")
     if "chain_error" in t:

@@ -79,6 +79,10 @@ keinen Account. Bei der Einzelprüfung (`python memecheck.py <TOKEN-ADRESSE>`) p
   dahinter, wie viele Käufer und wie viele Verkäufer? Handeln immer dieselben wenigen Wallets, gibt es
   `BOT_WALLETS`. Transaktionen, bei denen eine Wallet in einem Rutsch kauft und wieder verkauft
   (Arbitrage-Bots), zählen nicht als Trades.
+- **Start-Check:** memecheck geht zu den allerersten Transaktionen zurück. Haben beim Start mehrere
+  Wallets im selben Block gekauft (`BUNDLED`, `SNIPED`)? Wer ist der Ersteller, wie viel hat er beim Start
+  gekauft, und wie viel hält er heute noch (`DEV_HOLDS`)? Bei Coins mit über 25.000 Transaktionen ist der
+  Start nicht mehr erreichbar, das wird dann angezeigt.
 - **Top-10-Holder:** Diese Abfrage sperrt der öffentliche Zugang oft („Zugang limitiert“). Dann zeigt
   memecheck das an. Prüfe die Holder in dem Fall auf [quantumorb.app](https://quantumorb.app).
 
@@ -110,6 +114,9 @@ Mit `--no-chain` lässt du Rechte und Holder aus, mit `--no-wallets` die Wallet-
 | `BOT_WALLETS` | 25 | Immer dieselben wenigen Wallets handeln: Bot-Farm statt echter Käufer *(Einzelprüfung)* |
 | `FEW_HOLDERS` | 15 | Über 20 K $ Volumen, aber weniger als 15 Wallets *(nur mit Helius oder Bitquery)* |
 | `BORROWED_X` | 10 | Profil verlinkt den Tweet eines fremden Accounts statt eines eigenen (`--new`) |
+| `BUNDLED` | 25 | Beim Start kauften 3+ fremde Wallets im selben Block: gebündelter Start *(Einzelprüfung)* |
+| `DEV_HOLDS` | 20 | Der Ersteller hält noch über 5 % aller Tokens *(Einzelprüfung)* |
+| `SNIPED` | 5 | 1–2 fremde Wallets kauften schon im Startblock mit *(Einzelprüfung)* |
 | `SELLERS` | 10 | Deutlich mehr Verkäufe als Käufe in der letzten Stunde |
 | `NEW` | 10 | Jünger als 2 Stunden |
 | `TINY` | 10 | Unter 5.000 $ Volumen in 24 h |
