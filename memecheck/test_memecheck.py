@@ -174,7 +174,7 @@ class BitqueryTests(unittest.TestCase):
         orig = mc.pairs_for
         mc.pairs_for = lambda mints: [pair()]
         try:
-            return mc.analyze([MINT], set(), bq=FakeBitquery(rows))[0]
+            return mc.analyze([MINT], set(), wallets_src=FakeBitquery(rows))[0]
         finally:
             mc.pairs_for = orig
 
@@ -193,7 +193,7 @@ class BitqueryTests(unittest.TestCase):
         orig = mc.pairs_for
         mc.pairs_for = lambda mints: [pair(vol1h=50_000)]
         try:
-            t = mc.analyze([MINT], set(), bq=FakeBitquery([self.row(5, 40)]))[0]
+            t = mc.analyze([MINT], set(), wallets_src=FakeBitquery([self.row(5, 40)]))[0]
         finally:
             mc.pairs_for = orig
         self.assertIn("FEW_HOLDERS", t["flags"])
@@ -214,10 +214,63 @@ class BitqueryTests(unittest.TestCase):
         orig = mc.pairs_for
         mc.pairs_for = lambda mints: [pair()]
         try:
-            t = mc.analyze([MINT], set(), bq=Broken("t"))[0]
+            t = mc.analyze([MINT], set(), wallets_src=Broken("t"))[0]
         finally:
             mc.pairs_for = orig
         self.assertNotIn("wallets", t)
+
+
+def htx(ts, payer, to=None, frm=None, mint=MINT, sig="s", err=None):
+    return {"timestamp": ts, "feePayer": payer, "signature": sig, "transactionError": err,
+            "tokenTransfers": [{"mint": mint, "toUserAccount": to, "fromUserAccount": frm}]}
+
+
+class FakeHeliusWallets(mc.HeliusWallets):
+    def __init__(self, pages, max_pages=5):
+        super().__init__("k", max_pages)
+        self.pages, self.calls = pages, []
+
+    def fetch(self, mint, before):
+        self.calls.append(before)
+        return self.pages[len(self.calls) - 1] if len(self.calls) <= len(self.pages) else []
+
+
+class HeliusWalletTests(unittest.TestCase):
+    NOW = 1_000_000
+
+    def test_counts_buyers_sellers_and_stops_at_window(self):
+        page = [htx(self.NOW - 60, "A", to="A"), htx(self.NOW - 120, "A", to="A"),
+                htx(self.NOW - 180, "B", frm="B"), htx(self.NOW - 200, "C", err="fail", to="C"),
+                htx(self.NOW - 240, "D", to="X", mint="OTHER"),
+                htx(self.NOW - 4000, "E", to="E")]  # older than 1 h: stop here
+        hw = FakeHeliusWallets([page])
+        r = hw.count(MINT, now=self.NOW)
+        self.assertEqual(r, {"traders": 2, "buyers": 1, "sellers": 1, "trades": 3, "capped": False})
+
+    def test_pagination_and_cap(self):
+        full = [htx(self.NOW - 10, f"w{i}", to=f"w{i}", sig=f"s{i}") for i in range(100)]
+        hw = FakeHeliusWallets([full, full, full], max_pages=2)
+        r = hw.count(MINT, now=self.NOW)
+        self.assertTrue(r["capped"])
+        self.assertEqual(hw.calls, [None, "s99"])
+        self.assertEqual(r["traders"], 100)
+        self.assertEqual(r["trades"], 200)
+
+    def test_bot_farm_detected_from_helius(self):
+        page = [htx(self.NOW - i, f"bot{i % 3}", to=f"bot{i % 3}", sig=f"s{i}") for i in range(100)]
+        orig = mc.pairs_for
+        mc.pairs_for = lambda mints: [pair()]
+
+        class HW(FakeHeliusWallets):
+            def count(s, mint, hours=1, now=None):
+                return mc.HeliusWallets.count(s, mint, hours, now=self.NOW)
+        try:
+            t = mc.analyze([MINT], set(), wallets_src=HW([page, page, page], max_pages=3))[0]
+        finally:
+            mc.pairs_for = orig
+        self.assertEqual(t["wallets"]["traders"], 3)
+        self.assertIn("BOT_WALLETS", t["flags"])
+        self.assertEqual(mc.wallets_col(t), "3+")
 
 
 if __name__ == "__main__":

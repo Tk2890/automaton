@@ -338,8 +338,73 @@ def bitquery_client() -> Bitquery | None:
     return Bitquery(tok) if tok else None
 
 
+HELIUS_TX_URL = "https://api.helius.xyz/v0/addresses/{addr}/transactions?api-key={key}&limit=100"
+
+
+class HeliusWallets:
+    """Counts real wallets per token from Helius' parsed transactions of the last hour.
+
+    Pages back through the token's transactions (100 per call) until the window is
+    covered or max_pages is reached. If the cap is hit, the counts are a lower
+    bound ("capped"). Buyer = wallet that received the token, seller = sent it.
+    """
+
+    def __init__(self, key: str, max_pages: int = 5):
+        self.key, self.max_pages = key, max_pages
+
+    def fetch(self, mint: str, before: str | None) -> list[dict]:
+        url = HELIUS_TX_URL.format(addr=mint, key=self.key)
+        if before:
+            url += f"&before={before}"
+        return get_json(url) or []
+
+    def count(self, mint: str, hours: float = 1, now: float | None = None) -> dict:
+        cutoff = (now or time.time()) - hours * 3600
+        traders, buyers, sellers = set(), set(), set()
+        trades, before, capped = 0, None, False
+        for page in range(self.max_pages):
+            txs = self.fetch(mint, before)
+            if not txs:
+                break
+            for tx in txs:
+                if (tx.get("timestamp") or 0) < cutoff:
+                    return self._result(traders, buyers, sellers, trades, False)
+                if tx.get("transactionError"):
+                    continue
+                payer = tx.get("feePayer")
+                moves = [x for x in tx.get("tokenTransfers") or [] if x.get("mint") == mint]
+                if not payer or not moves:
+                    continue
+                trades += 1
+                traders.add(payer)
+                if any(x.get("toUserAccount") == payer for x in moves):
+                    buyers.add(payer)
+                if any(x.get("fromUserAccount") == payer for x in moves):
+                    sellers.add(payer)
+            before = txs[-1].get("signature")
+            if len(txs) < 100 or not before:
+                break
+        else:
+            capped = True
+        return self._result(traders, buyers, sellers, trades, capped)
+
+    @staticmethod
+    def _result(traders, buyers, sellers, trades, capped) -> dict:
+        return {"traders": len(traders), "buyers": len(buyers), "sellers": len(sellers),
+                "trades": trades, "capped": capped}
+
+    def wallets(self, mints: list[str], hours: float = 1) -> dict[str, dict]:
+        out = {}
+        for m in mints:
+            try:
+                out[m] = self.count(m, hours)
+            except Exception as e:
+                print(f"! Helius-Wallets {m[:8]}...: {type(e).__name__}", file=sys.stderr)
+        return out
+
+
 def analyze(mints: list[str], boosted: set[str], chain: Chain | None = None,
-            bq: Bitquery | None = None) -> list[dict]:
+            wallets_src=None) -> list[dict]:
     mints = [m for m in dict.fromkeys(mints) if m not in SKIP]
     pairs = pairs_for(mints)
     out = []
@@ -351,15 +416,20 @@ def analyze(mints: list[str], boosted: set[str], chain: Chain | None = None,
         if m in boosted:
             t["flags"].append("BOOSTED")
         out.append(t)
-    if bq and out:
+    if wallets_src and out:
         try:
-            w = bq.wallets([t["mint"] for t in out])
+            w = wallets_src.wallets([t["mint"] for t in out])
             for t in out:
-                # no row = no successful trade in the last hour
-                t["wallets"] = w.get(t["mint"], {"traders": 0, "buyers": 0, "sellers": 0, "trades": 0})
+                if isinstance(wallets_src, Bitquery):
+                    # no row = no successful trade in the last hour
+                    t["wallets"] = w.get(t["mint"], {"traders": 0, "buyers": 0, "sellers": 0, "trades": 0})
+                elif t["mint"] in w:
+                    t["wallets"] = w[t["mint"]]
+                else:
+                    continue
                 t["flags"] += wallet_flags(t)
         except Exception as e:
-            print(f"! Bitquery-Abfrage fehlgeschlagen: {str(e)[:120]}", file=sys.stderr)
+            print(f"! Wallet-Zählung fehlgeschlagen: {str(e)[:120]}", file=sys.stderr)
     names = Counter(t["symbol"].lower() for t in out)
     for t in out:
         if names[t["symbol"].lower()] > 1:
@@ -391,7 +461,7 @@ def age(h: float) -> str:
 
 def wallets_col(t: dict) -> str:
     w = t.get("wallets")
-    return f"{w['traders']}" if w else "-"
+    return f"{w['traders']}{'+' if w.get('capped') else ''}" if w else "-"
 
 
 def print_table(rows: list[dict]) -> None:
@@ -420,7 +490,8 @@ def print_detail(t: dict) -> None:
     if "wallets" in t:
         w = t["wallets"]
         per = w["trades"] / max(w["traders"], 1)
-        print(f"Echte Wallets 1h (Bitquery): {w['traders']} ({w['buyers']} Käufer, {w['sellers']} Verkäufer), "
+        src = "Helius, Untergrenze" if w.get("capped") else ("Helius" if "capped" in w else "Bitquery")
+        print(f"Echte Wallets 1h ({src}): {w['traders']} ({w['buyers']} Käufer, {w['sellers']} Verkäufer), "
               f"{w['trades']} Trades = {per:.1f} Trades pro Wallet")
     if "top10_pct" in t:
         print(f"Top-10-Holder (ohne Pool): {t['top10_pct']}%")
@@ -548,10 +619,10 @@ def fetch_promotions() -> dict[str, dict]:
     return promo
 
 
-def analyze_new(promo: dict[str, dict], min_vol24: float = 3000, bq: Bitquery | None = None) -> list[dict]:
+def analyze_new(promo: dict[str, dict], min_vol24: float = 3000, wallets_src=None) -> list[dict]:
     boosted = {m for m, e in promo.items() if e["boost"]}
     rows = []
-    for t in analyze(list(promo), boosted, bq=bq):
+    for t in analyze(list(promo), boosted, wallets_src=wallets_src):
         if established(t) or t["vol24"] < min_vol24:
             continue
         e = promo[t["mint"]]
@@ -615,6 +686,9 @@ def main(argv=None) -> None:
     ap.add_argument("--json", action="store_true", help="JSON ausgeben")
     ap.add_argument("--no-chain", action="store_true", help="Holder-Check auslassen")
     ap.add_argument("--no-bitquery", action="store_true", help="Wallet-Zählung über Bitquery auslassen")
+    ap.add_argument("--wallets", action="store_true",
+                    help="echte Wallets auch beim Scan über Helius zählen (kostet Helius-Credits)")
+    ap.add_argument("--no-wallets", action="store_true", help="Wallet-Zählung ganz auslassen")
     ap.add_argument("--all", action="store_true", help="auch etablierte Coins (RAY, JLP ...) zeigen")
     ap.add_argument("--new", action="store_true",
                     help="neue und beworbene Coins: wer bezahlt, CTO, wohin der X-Link führt")
@@ -629,11 +703,16 @@ def main(argv=None) -> None:
         sys.exit(f"Keine gültige Solana-Adresse: {bad[0]}")
     key = "" if a.no_chain else helius_key()
     chain = Chain(key) if key else None
-    bq = None if a.no_bitquery else bitquery_client()
+    # Wallet counting: Bitquery if a token is set, else Helius (always for single
+    # tokens, for scans only with --wallets because it costs credits per token).
+    bq = None if (a.no_bitquery or a.no_wallets) else bitquery_client()
+    hw = HeliusWallets(key) if (key and not a.no_wallets) else None
+    scan_wallets = bq or (hw if a.wallets else None)
+    mint_wallets = bq or hw
 
     while True:
         if a.new:
-            rows = analyze_new(fetch_promotions(), bq=bq)
+            rows = analyze_new(fetch_promotions(), wallets_src=scan_wallets)
             if a.json:
                 print(json.dumps(rows, indent=1, ensure_ascii=False))
             else:
@@ -648,12 +727,12 @@ def main(argv=None) -> None:
             continue
         boosted = set(boosted_mints())
         if a.mints:
-            rows = analyze(a.mints, boosted, chain, bq)
+            rows = analyze(a.mints, boosted, chain, mint_wallets)
             if not rows:
                 print("Kein Handelspaar auf DexScreener gefunden.")
         else:
             # Holder check for the whole list would burn Helius credits: only with explicit mints.
-            rows = analyze(trending_mints() + list(boosted), boosted, None, bq)
+            rows = analyze(trending_mints() + list(boosted), boosted, None, scan_wallets)
             hidden = 0 if a.all else sum(established(t) for t in rows)
             rows = rows if a.all else [t for t in rows if not established(t)]
         if a.json:

@@ -46,23 +46,33 @@ Coin siehst du:
   wirbt **nicht** für den Coin.
 - Am Ende steht, wie viele der bezahlt beworbenen Coins unter 6 Stunden schon Rugpulls sind.
 
-### Echte Wallets statt Transaktionen (Bitquery, optional)
+### Echte Wallets statt Transaktionen
 
-Transaktionen sagen wenig, weil ein Bot tausende davon machen kann. Mit einem kostenlosen
-[Bitquery](https://account.bitquery.io)-Token zählt memecheck die **einzelnen Wallets**, die in der letzten
-Stunde gehandelt haben, getrennt nach Käufern und Verkäufern.
+Transaktionen sagen wenig, weil ein Bot tausende davon machen kann. memecheck kann deshalb die
+**einzelnen Wallets** zählen, die in der letzten Stunde gehandelt haben, getrennt nach Käufern und
+Verkäufern.
+
+**Über Helius (empfohlen, gleicher Key wie für den Holder-Check):**
 
 ```bash
-BITQUERY_TOKEN=dein-token python memecheck.py --new
+HELIUS_KEY=dein-key python memecheck.py <TOKEN-ADRESSE>   # Einzelprüfung: zählt automatisch
+HELIUS_KEY=dein-key python memecheck.py --new --wallets   # auch beim Scan (kostet mehr Credits)
 ```
 
-Den Token bekommst du unter account.bitquery.io → Applications → Access Token.
+memecheck geht dafür bis zu 500 Transaktionen der letzten Stunde durch. Bei sehr aktiven Tokens ist
+die Zahl dann eine **Untergrenze** und wird mit `+` angezeigt (z. B. `480+`). Die Einzelprüfung kostet
+ein paar hundert Helius-Credits. Ein Scan mit `--wallets` kostet das pro Token. Das Gratis-Kontingent
+(1 Mio. Credits pro Monat) reicht für gelegentliche Scans, aber nicht für `--watch` im Minutentakt.
+
+**Über Bitquery (falls du einen Account hast):** `BITQUERY_TOKEN=ory_at_... python memecheck.py --new`.
+Das zählt alle Trades der letzten Stunde mit einer einzigen Abfrage. Ist der Token gesetzt, hat
+Bitquery Vorrang.
 
 - Spalte `Wall1h`: Anzahl der Wallets in der letzten Stunde
 - `BOT_WALLETS`: mindestens 200 Trades, aber über 15 Trades pro Wallet, also eine Bot-Farm
 - `FEW_HOLDERS`: über 20 K $ Volumen, aber weniger als 15 Wallets
 
-Ohne Token läuft alles wie bisher. Mit `--no-bitquery` schaltest du es ab.
+Mit `--no-wallets` schaltest du die Zählung ab.
 
 ### Selbst nachschauen: Kommentare und X im Browser (`--open`)
 
