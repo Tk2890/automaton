@@ -1,0 +1,109 @@
+"""Offline tests, no network. Run: python -m unittest test_memecheck"""
+
+import unittest
+
+import memecheck as mc
+
+MINT = "CqsfiKuJmC3TFFgM4uN3frQ6cphP2TMP5yXUbHpipump"
+NOW = 1_800_000_000_000
+
+
+def pair(dex="pumpswap", liq=100_000, mcap=1_000_000, vol24=500_000, vol1h=20_000,
+         h1=5, h6=10, h24=50, b1=300, s1=200, age_h=24, socials=1, addr="POOL1"):
+    return {
+        "baseToken": {"address": MINT, "symbol": "TEST", "name": "Test"},
+        "dexId": dex, "pairAddress": addr,
+        "pairCreatedAt": NOW - age_h * 3.6e6,
+        "liquidity": {"usd": liq} if liq is not None else None,
+        "marketCap": mcap,
+        "volume": {"h1": vol1h, "h24": vol24},
+        "priceChange": {"m5": 0, "h1": h1, "h6": h6, "h24": h24},
+        "txns": {"h1": {"buys": b1, "sells": s1}, "h24": {"buys": b1 * 10, "sells": s1 * 10}},
+        "info": {"socials": [{}] * socials},
+    }
+
+
+def flags(**kw):
+    return mc.market_flags(mc.summarize(MINT, [pair(**kw)], NOW))
+
+
+class FlagTests(unittest.TestCase):
+    def test_healthy_token_has_no_flags(self):
+        self.assertEqual(flags(), [])
+
+    def test_rug_on_crash(self):
+        self.assertIn("RUG", flags(h1=-80))
+
+    def test_rug_on_missing_liquidity_but_not_on_bonding_curve(self):
+        self.assertIn("RUG", flags(liq=0, vol24=50_000))
+        f = flags(dex="pumpfun", liq=None, vol24=50_000, mcap=20_000)
+        self.assertNotIn("RUG", f)
+        self.assertIn("CURVE", f)
+
+    def test_wash_trading(self):
+        self.assertIn("WASH", flags(mcap=100_000, vol24=15_000_000, age_h=4))
+
+    def test_bot_spam(self):
+        self.assertIn("BOTSPAM", flags(b1=20_000, s1=19_000, vol1h=50_000))
+
+    def test_thin_liquidity_only_for_young_tokens(self):
+        self.assertIn("THIN_LIQ", flags(mcap=3_000_000, liq=100_000))
+        self.assertNotIn("THIN_LIQ", flags(mcap=300e6, liq=1.1e6, age_h=900 * 24))
+
+    def test_late_dumping_sellers(self):
+        f = flags(h24=900, h1=-30, b1=100, s1=300)
+        self.assertTrue({"LATE", "DUMPING", "SELLERS"} <= set(f))
+
+    def test_risk_is_capped_and_never_green(self):
+        self.assertEqual(mc.risk(list(mc.FLAGS)), 100)
+        self.assertEqual(mc.verdict(0), "🟡 NORMAL")
+        self.assertEqual(mc.verdict(60), "🔴 HOCH")
+
+
+class SummaryTests(unittest.TestCase):
+    def test_pools_are_merged(self):
+        t = mc.summarize(MINT, [pair(liq=50_000, vol1h=1000, addr="A"),
+                                pair(liq=80_000, vol1h=2000, addr="B")], NOW)
+        self.assertEqual(t["liq"], 130_000)
+        self.assertEqual(t["vol1h"], 3000)
+        self.assertEqual(t["pairs"], ["A", "B"])
+
+    def test_unknown_token(self):
+        self.assertIsNone(mc.summarize("Other1111111111111111111111111111111", [pair()], NOW))
+
+
+class FakeChain(mc.Chain):
+    def __init__(self, mint_auth=None, freeze=None):
+        self.mint_auth, self.freeze = mint_auth, freeze
+
+    def rpc(self, method, params):
+        if method == "getAccountInfo":
+            return {"value": {"data": {"parsed": {"info": {
+                "mintAuthority": self.mint_auth, "freezeAuthority": self.freeze,
+                "supply": "1000000000000", "decimals": 6}}}}}
+        if method == "getTokenLargestAccounts":
+            # 1st = pool (40%), then 10 wallets with 4% each
+            return {"value": [{"address": "pool_vault", "uiAmount": 400_000}] +
+                             [{"address": f"w{i}", "uiAmount": 40_000} for i in range(10)]}
+        if method == "getMultipleAccounts":
+            owner = lambda a: "POOL1" if a == "pool_vault" else "someone"
+            return {"value": [{"data": {"parsed": {"info": {"owner": owner(a)}}}} for a in params[0]]}
+        raise AssertionError(method)
+
+
+class ChainTests(unittest.TestCase):
+    def test_pool_is_excluded_and_top10_flagged(self):
+        t = mc.summarize(MINT, [pair()], NOW)
+        f, info = FakeChain().check(t)
+        self.assertEqual(info["top10_pct"], 40.0)  # without the 40 % pool
+        self.assertEqual(f, ["TOP10"])
+
+    def test_authorities(self):
+        t = mc.summarize(MINT, [pair()], NOW)
+        f, _ = FakeChain(mint_auth="X", freeze="Y").check(t)
+        self.assertIn("MINT_AUTH", f)
+        self.assertIn("FREEZE", f)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,92 @@
+# memecheck: Risiko-Check für Solana-Memecoins
+
+Prüft auf Knopfdruck, ob ein Memecoin typische Warnsignale zeigt: Bot-Volumen, Rugpull, dünne
+Liquidität, ein bereits gelaufener Pump, Nachahmer-Tokens, Rechte des Erstellers und
+Holder-Konzentration.
+
+> ⚠️ **Kein Finanzrat.** memecheck findet **Warnsignale**. Pumps vorhersagen kann es nicht. Auch ein
+> Token ohne Flags kann jederzeit auf null fallen. Deshalb gibt es nie ein grünes Urteil.
+>
+> 🔒 memecheck braucht **keine Wallet, keinen Private Key und keine Seed-Phrase**.
+
+## Installation
+
+Du brauchst nur Python 3.9 oder neuer. Es gibt keine Zusatzpakete, deshalb läuft es auch in
+**Termux auf Android**.
+
+```bash
+git clone -b ccr-294d25b2-ixyp77 https://github.com/tk2890/automaton.git
+cd automaton/memecheck
+```
+
+Termux: vorher `pkg install python git`.
+
+## Benutzung
+
+```bash
+python memecheck.py                 # aktuelle Solana-Trends scannen
+python memecheck.py <TOKEN-ADRESSE> # einen Token im Detail prüfen
+python memecheck.py <ADR1> <ADR2>   # mehrere Tokens prüfen
+python memecheck.py --watch 10      # alle 10 Minuten neu scannen
+python memecheck.py --all           # auch etablierte Coins (RAY, JLP ...) zeigen
+python memecheck.py --json          # Ausgabe als JSON
+```
+
+Die Token-Adresse (Mint) findest du auf DexScreener oder Pump.fun. Bei Pump.fun-Tokens endet sie meist
+auf `pump`.
+
+### Mit Holder-Check (empfohlen)
+
+Mit einem kostenlosen [Helius](https://dashboard.helius.dev)-Key prüft memecheck bei der Einzelprüfung
+zusätzlich, ob der Ersteller neue Tokens drucken oder Wallets einfrieren kann und wie viel die
+Top-10-Wallets halten. Der Liquiditätspool wird dabei herausgerechnet.
+
+```bash
+HELIUS_KEY=dein-key python memecheck.py <TOKEN-ADRESSE>
+```
+
+Wenn du [qlo](../qlo) eingerichtet hast, wird der Key automatisch aus `../qlo/config.json` gelesen.
+Beim Trend-Scan ist der Holder-Check absichtlich aus, damit keine Helius-Credits verbraucht werden.
+
+## Die Flags
+
+| Flag | Punkte | Bedeutung |
+|---|---|---|
+| `RUG` | 60 | Kurs eingebrochen (1h ≤ −70 % oder 6h ≤ −85 %) oder Liquidität weg |
+| `MINT_AUTH` | 40 | Der Ersteller kann neue Tokens drucken *(nur mit Helius)* |
+| `FREEZE` | 40 | Der Ersteller kann Wallets einfrieren *(nur mit Helius)* |
+| `WASH` | 30 | 24h-Volumen größer als das 20-Fache der Marktkapitalisierung: Bot- bzw. Wash-Trading |
+| `BOTSPAM` | 30 | Mehr als 2.000 Trades pro Stunde mit unter 5 $ pro Trade: Bots pushen das Ranking |
+| `TOP10` | 25 | Top-10-Wallets halten über 30 % (ohne Pool) *(nur mit Helius)* |
+| `THIN_LIQ` | 20 | Liquidität unter 5 % der Marktkapitalisierung |
+| `DUMPING` | 20 | 1h ≤ −20 % oder 6h ≤ −40 % |
+| `LATE` | 15 | Über +300 % in 24 h: der Pump ist vermutlich schon gelaufen |
+| `COPYCAT` | 15 | Mehrere Tokens mit gleichem Namen |
+| `SELLERS` | 10 | Deutlich mehr Verkäufe als Käufe in der letzten Stunde |
+| `NEW` | 10 | Jünger als 2 Stunden |
+| `TINY` | 10 | Unter 5.000 $ Volumen in 24 h |
+| `CURVE` | 10 | Noch auf der Bonding-Curve, Liquidität unbekannt |
+| `BOOSTED` | 5 | Bezahlte Werbung auf DexScreener |
+| `NO_SOCIALS` | 5 | Keine Socials oder Website hinterlegt |
+
+Die Punkte werden addiert (maximal 100): **ab 60 🔴 HOCH**, **ab 30 🟠 ERHÖHT**, sonst 🟡 NORMAL.
+
+Die Liste „Momentum mit wenigen Warnsignalen“ zeigt Tokens mit unter 30 Punkten, über 10.000 $ Volumen
+in der letzten Stunde und steigendem Kurs. Das ist ein **Startpunkt für eigene Recherche, keine
+Kaufempfehlung**.
+
+## Datenquellen
+
+- [GeckoTerminal](https://www.geckoterminal.com): Solana-Trend-Pools der letzten Stunde
+- [DexScreener](https://dexscreener.com): Marktdaten und Boosts (bezahlte Werbung)
+- [Helius](https://helius.dev) (optional): Rechte des Erstellers und Holder
+
+Alle Zahlen sind Momentaufnahmen und können in Minuten veraltet sein.
+
+## Tests
+
+```bash
+python -m unittest test_memecheck
+```
+
+Die Tests laufen komplett offline mit simulierten Daten.

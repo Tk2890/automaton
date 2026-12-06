@@ -1,0 +1,386 @@
+"""
+memecheck: quick risk check for Solana memecoins.
+
+    python memecheck.py                  scan the current trends (GeckoTerminal + DexScreener)
+    python memecheck.py <MINT> [...]     check one or more token addresses in detail
+    python memecheck.py --watch 10       repeat the scan every 10 minutes
+    python memecheck.py --json           machine-readable output
+
+Optional: with a Helius key (env HELIUS_KEY, or helius_key in ../qlo/config.json)
+holders and token rights are checked as well: mint authority, freeze authority,
+top-10 concentration.
+
+This tool finds WARNING SIGNS. It cannot predict pumps. A token with no flags
+can still go to zero. Not financial advice.
+
+Python 3.9+, standard library only (also runs in Termux on Android).
+It never needs a wallet, a private key or a seed phrase.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+from collections import Counter
+from pathlib import Path
+
+GECKO_TRENDING = "https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?page={page}&duration=1h"
+DS_BOOSTS = "https://api.dexscreener.com/token-boosts/top/v1"
+DS_TOKENS = "https://api.dexscreener.com/tokens/v1/solana/{mints}"
+
+# Not memecoins: SOL, USDC, USDT
+SKIP = {
+    "So11111111111111111111111111111111111111112",
+    "EPjFWdd5AufLeSSo9xUiLM6aLqYvGzUzNq1XHVvbAn9b",
+    "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY41NC8T8RSPwVyQ",
+}
+MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+
+# flag -> (risk points, short German text)
+FLAGS = {
+    "RUG":        (60, "Rugpull wahrscheinlich: Kurs eingebrochen oder Liquidität weg"),
+    "MINT_AUTH":  (40, "Ersteller kann neue Tokens drucken (Mint Authority aktiv)"),
+    "FREEZE":     (40, "Ersteller kann Wallets einfrieren (Freeze Authority aktiv)"),
+    "WASH":       (30, "Volumen viel größer als die Marktkapitalisierung: Bot- bzw. Wash-Trading"),
+    "BOTSPAM":    (30, "Tausende Mini-Trades: Bots pushen das Ranking"),
+    "TOP10":      (25, "Top-10-Wallets halten einen großen Teil (ohne Pool)"),
+    "THIN_LIQ":   (20, "Liquidität unter 5 % der Marktkapitalisierung: großer Abrutsch beim Verkauf"),
+    "DUMPING":    (20, "Starker Abverkauf in den letzten Stunden"),
+    "SELLERS":    (10, "Mehr Verkäufe als Käufe in der letzten Stunde"),
+    "LATE":       (15, "Schon über 300 % in 24 h: der Pump ist vermutlich schon gelaufen"),
+    "COPYCAT":    (15, "Mehrere Tokens mit gleichem Namen: Verwechslungsgefahr"),
+    "NEW":        (10, "Jünger als 2 Stunden"),
+    "BOOSTED":    (5,  "Bezahlte Werbung auf DexScreener"),
+    "NO_SOCIALS": (5,  "Keine Socials hinterlegt"),
+    "TINY":       (10, "Fast kein Handel"),
+    "CURVE":      (10, "Noch auf der Bonding-Curve (nicht graduiert), Liquidität unbekannt"),
+}
+
+# Bonding-curve launchpads: DexScreener reports no liquidity for these pools.
+CURVE_DEXES = {"pumpfun", "meteoradbc", "moonit", "launchlab", "letsbonk", "boop"}
+
+
+# ------------------------------------------------------------------ http
+
+def get_json(url: str, data: bytes | None = None, timeout: float = 25):
+    req = urllib.request.Request(url, data=data, headers={
+        "Accept": "application/json", "Content-Type": "application/json",
+        "User-Agent": "memecheck/1.0"})
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            if e.code == 429 and attempt < 2:  # rate limit: wait and retry
+                time.sleep(3 * (attempt + 1))
+                continue
+            raise
+    return None
+
+
+# ------------------------------------------------------------------ sources
+
+def trending_mints() -> list[str]:
+    out = []
+    for page in (1, 2):
+        try:
+            d = get_json(GECKO_TRENDING.format(page=page))
+        except Exception as e:
+            print(f"! GeckoTerminal nicht erreichbar: {e}", file=sys.stderr)
+            break
+        for p in d.get("data", []):
+            tid = p["relationships"]["base_token"]["data"]["id"]
+            out.append(tid.split("_", 1)[1])
+    return out
+
+
+def boosted_mints() -> list[str]:
+    try:
+        return [b["tokenAddress"] for b in get_json(DS_BOOSTS) if b.get("chainId") == "solana"]
+    except Exception as e:
+        print(f"! DexScreener-Boosts nicht erreichbar: {e}", file=sys.stderr)
+        return []
+
+
+def pairs_for(mints: list[str]) -> list[dict]:
+    pairs = []
+    for i in range(0, len(mints), 30):
+        pairs += get_json(DS_TOKENS.format(mints=",".join(mints[i:i + 30]))) or []
+    return pairs
+
+
+# ------------------------------------------------------------------ analysis
+
+def num(x) -> float:
+    try:
+        return float(x or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def summarize(mint: str, pairs: list[dict], now_ms: float | None = None) -> dict | None:
+    """Merge all pools of one token: market data from the deepest pool, volume summed."""
+    own = [p for p in pairs if p.get("baseToken", {}).get("address") == mint]
+    if not own:
+        return None
+    now_ms = now_ms or time.time() * 1000
+    main = max(own, key=lambda p: num((p.get("liquidity") or {}).get("usd")))
+    tx = lambda p, k: (p.get("txns") or {}).get(k) or {}
+    vol = lambda p, k: num((p.get("volume") or {}).get(k))
+    pc = main.get("priceChange") or {}
+    created = min((p.get("pairCreatedAt") or now_ms) for p in own)
+    info = main.get("info") or {}
+    return {
+        "mint": mint,
+        "symbol": main["baseToken"].get("symbol", "?"),
+        "name": main["baseToken"].get("name", ""),
+        "dex": main.get("dexId", ""),
+        "url": main.get("url") or f"https://dexscreener.com/solana/{mint}",
+        "pairs": [p.get("pairAddress") for p in own if p.get("pairAddress")],
+        "age_h": max(0.0, (now_ms - created) / 3.6e6),
+        "mcap": num(main.get("marketCap") or main.get("fdv")),
+        "liq": sum(num((p.get("liquidity") or {}).get("usd")) for p in own),
+        "vol1h": sum(vol(p, "h1") for p in own),
+        "vol24": sum(vol(p, "h24") for p in own),
+        "ch5m": num(pc.get("m5")), "ch1h": num(pc.get("h1")),
+        "ch6h": num(pc.get("h6")), "ch24": num(pc.get("h24")),
+        "buys1h": sum(num(tx(p, "h1").get("buys")) for p in own),
+        "sells1h": sum(num(tx(p, "h1").get("sells")) for p in own),
+        "buys24": sum(num(tx(p, "h24").get("buys")) for p in own),
+        "sells24": sum(num(tx(p, "h24").get("sells")) for p in own),
+        "socials": len(info.get("socials") or []) + len(info.get("websites") or []),
+        "curve": all(p.get("dexId") in CURVE_DEXES for p in own),
+    }
+
+
+def established(t: dict) -> bool:
+    """Older large tokens (RAY, JLP, wrapped coins ...): not the target of this tool."""
+    return t["age_h"] > 90 * 24 and (t["mcap"] > 20e6 or t["liq"] > 1e6)
+
+
+def market_flags(t: dict) -> list[str]:
+    f = []
+    mcap, liq = t["mcap"], t["liq"]
+    tx1h = t["buys1h"] + t["sells1h"]
+    if t["curve"]:
+        f.append("CURVE")
+    if t["ch1h"] <= -70 or t["ch6h"] <= -85 or (not t["curve"] and liq < 1000 and t["vol24"] > 10_000):
+        f.append("RUG")
+    if mcap > 0 and t["vol24"] / mcap > 20 and t["age_h"] < 72:
+        f.append("WASH")
+    if tx1h > 2000 and t["vol1h"] / tx1h < 5:
+        f.append("BOTSPAM")
+    if mcap > 0 and 0 < liq / mcap < 0.05 and not established(t):
+        f.append("THIN_LIQ")
+    if t["ch24"] > 300:
+        f.append("LATE")
+    if "RUG" not in f and (t["ch1h"] <= -20 or t["ch6h"] <= -40):
+        f.append("DUMPING")
+    if t["sells1h"] > 20 and t["sells1h"] > 1.3 * t["buys1h"]:
+        f.append("SELLERS")
+    if t["age_h"] < 2:
+        f.append("NEW")
+    if t["socials"] == 0:
+        f.append("NO_SOCIALS")
+    if t["vol24"] < 5_000:
+        f.append("TINY")
+    return f
+
+
+def risk(flags: list[str]) -> int:
+    return min(100, sum(FLAGS[f][0] for f in flags))
+
+
+def verdict(score: int) -> str:
+    if score >= 60:
+        return "🔴 HOCH"
+    if score >= 30:
+        return "🟠 ERHÖHT"
+    return "🟡 NORMAL"  # never green: memecoins are always risky
+
+
+# ------------------------------------------------------------------ helius (optional)
+
+def helius_key() -> str:
+    key = os.environ.get("HELIUS_KEY", "")
+    if key:
+        return key
+    cfg = Path(__file__).resolve().parent.parent / "qlo" / "config.json"
+    if cfg.exists():
+        try:
+            k = json.loads(cfg.read_text()).get("helius_key", "")
+            return "" if k.startswith("PUT_") else k
+        except Exception:
+            pass
+    return ""
+
+
+class Chain:
+    def __init__(self, key: str):
+        self.url = f"https://mainnet.helius-rpc.com/?api-key={key}"
+
+    def rpc(self, method, params):
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
+        out = get_json(self.url, data=body)
+        if "error" in out:
+            raise RuntimeError(out["error"].get("message", "rpc error"))
+        return out["result"]
+
+    def check(self, t: dict) -> tuple[list[str], dict]:
+        """Rights and holder concentration. Pool accounts are excluded."""
+        flags, info = [], {}
+        mint_acc = self.rpc("getAccountInfo", [t["mint"], {"encoding": "jsonParsed"}])
+        parsed = ((mint_acc or {}).get("value") or {}).get("data", {}).get("parsed", {}).get("info", {})
+        if parsed.get("mintAuthority"):
+            flags.append("MINT_AUTH")
+        if parsed.get("freezeAuthority"):
+            flags.append("FREEZE")
+        supply = num(parsed.get("supply")) / (10 ** int(parsed.get("decimals", 0) or 0)) if parsed else 0
+
+        largest = self.rpc("getTokenLargestAccounts", [t["mint"]]).get("value", [])[:20]
+        if largest and supply:
+            accs = self.rpc("getMultipleAccounts",
+                            [[a["address"] for a in largest], {"encoding": "jsonParsed"}]).get("value", [])
+            pools = set(t.get("pairs", []))
+            holders = []
+            for a, acc in zip(largest, accs):
+                owner = (((acc or {}).get("data") or {}).get("parsed") or {}).get("info", {}).get("owner")
+                if owner in pools:
+                    continue  # the liquidity pool is not a whale
+                holders.append(num(a.get("uiAmount")))
+            top10 = sum(holders[:10]) / supply * 100
+            info["top10_pct"] = round(top10, 1)
+            if top10 > 30:
+                flags.append("TOP10")
+        return flags, info
+
+
+# ------------------------------------------------------------------ main flows
+
+def analyze(mints: list[str], boosted: set[str], chain: Chain | None = None) -> list[dict]:
+    mints = [m for m in dict.fromkeys(mints) if m not in SKIP]
+    pairs = pairs_for(mints)
+    out = []
+    for m in mints:
+        t = summarize(m, pairs)
+        if not t:
+            continue
+        t["flags"] = market_flags(t)
+        if m in boosted:
+            t["flags"].append("BOOSTED")
+        out.append(t)
+    names = Counter(t["symbol"].lower() for t in out)
+    for t in out:
+        if names[t["symbol"].lower()] > 1:
+            t["flags"].append("COPYCAT")
+        if chain:
+            try:
+                f, info = chain.check(t)
+                t["flags"] += f
+                t.update(info)
+            except Exception as e:
+                t["chain_error"] = str(e)[:80]
+        t["risk"] = risk(t["flags"])
+    return out
+
+
+def money(x: float) -> str:
+    if x >= 1e9:
+        return f"{x / 1e9:.1f}B"
+    if x >= 1e6:
+        return f"{x / 1e6:.1f}M"
+    if x >= 1e3:
+        return f"{x / 1e3:.0f}K"
+    return f"{x:.0f}"
+
+
+def age(h: float) -> str:
+    return f"{h:.1f}h" if h < 48 else f"{h / 24:.0f}d"
+
+
+def print_table(rows: list[dict]) -> None:
+    rows = sorted(rows, key=lambda t: (t["risk"], -t["vol1h"]))
+    print(f"\n{'Token':<11}{'Alter':>6}{'MCap':>8}{'Liq':>7}{'Vol1h':>7}{'1h%':>7}{'24h%':>8}  Risiko      Flags")
+    print("-" * 100)
+    for t in rows:
+        print(f"{t['symbol'][:10]:<11}{age(t['age_h']):>6}{money(t['mcap']):>8}{money(t['liq']):>7}"
+              f"{money(t['vol1h']):>7}{t['ch1h']:>7.0f}{t['ch24']:>8.0f}  {verdict(t['risk']):<11} "
+              f"{','.join(t['flags']) or '-'}")
+    clean = [t for t in rows if t["risk"] < 30 and t["vol1h"] > 10_000 and t["ch1h"] > 0
+             and not established(t)]
+    print("\nMomentum mit wenigen Warnsignalen (keine Empfehlung, nur ein Startpunkt für eigene Recherche):")
+    for t in clean[:5] or []:
+        print(f"  {t['symbol']:<10} {t['url']}")
+    if not clean:
+        print("  keiner")
+    print("\nFlags:  " + "  ".join(f"{k}" for k in FLAGS) + "   (Details: python memecheck.py <MINT>)")
+
+
+def print_detail(t: dict) -> None:
+    print(f"\n{'=' * 70}\n{t['symbol']}  {t['name']}\n{t['mint']}\n{t['url']}\n{'=' * 70}")
+    print(f"Alter {age(t['age_h'])} | MCap {money(t['mcap'])}$ | Liquidität {money(t['liq'])}$ | DEX {t['dex']}")
+    print(f"Volumen 1h {money(t['vol1h'])}$ / 24h {money(t['vol24'])}$")
+    print(f"Kurs 5m {t['ch5m']:+.0f}% | 1h {t['ch1h']:+.0f}% | 6h {t['ch6h']:+.0f}% | 24h {t['ch24']:+.0f}%")
+    print(f"Käufe/Verkäufe 1h {t['buys1h']:.0f}/{t['sells1h']:.0f} | 24h {t['buys24']:.0f}/{t['sells24']:.0f}")
+    if "top10_pct" in t:
+        print(f"Top-10-Holder (ohne Pool): {t['top10_pct']}%")
+    if "chain_error" in t:
+        print(f"Holder-Check fehlgeschlagen: {t['chain_error']}")
+    print(f"\nRisiko: {verdict(t['risk'])} ({t['risk']}/100)")
+    for f in t["flags"]:
+        print(f"  ⚠ {f}: {FLAGS[f][1]}")
+    if not t["flags"]:
+        print("  Keine Warnsignale gefunden. Das heißt NICHT, dass der Token sicher ist.")
+
+
+def main(argv=None) -> None:
+    ap = argparse.ArgumentParser(description="Risiko-Check für Solana-Memecoins (kein Finanzrat).")
+    ap.add_argument("mints", nargs="*", help="Token-Adresse(n); leer = aktuelle Trends scannen")
+    ap.add_argument("--watch", type=float, metavar="MIN", help="Scan alle MIN Minuten wiederholen")
+    ap.add_argument("--json", action="store_true", help="JSON ausgeben")
+    ap.add_argument("--no-chain", action="store_true", help="Holder-Check auslassen")
+    ap.add_argument("--all", action="store_true", help="auch etablierte Coins (RAY, JLP ...) zeigen")
+    a = ap.parse_args(argv)
+
+    bad = [m for m in a.mints if not MINT_RE.match(m)]
+    if bad:
+        sys.exit(f"Keine gültige Solana-Adresse: {bad[0]}")
+    key = "" if a.no_chain else helius_key()
+    chain = Chain(key) if key else None
+
+    while True:
+        boosted = set(boosted_mints())
+        if a.mints:
+            rows = analyze(a.mints, boosted, chain)
+            if not rows:
+                print("Kein Handelspaar auf DexScreener gefunden.")
+        else:
+            # Holder check for the whole list would burn Helius credits: only with explicit mints.
+            rows = analyze(trending_mints() + list(boosted), boosted, None)
+            hidden = 0 if a.all else sum(established(t) for t in rows)
+            rows = rows if a.all else [t for t in rows if not established(t)]
+        if a.json:
+            print(json.dumps(rows, indent=1, ensure_ascii=False))
+        elif a.mints:
+            for t in rows:
+                print_detail(t)
+            if not chain:
+                print("\n(Tipp: Mit Helius-Key (HELIUS_KEY) werden auch Holder und Mint-/Freeze-Rechte geprüft.)")
+        else:
+            print(f"\nStand: {time.strftime('%Y-%m-%d %H:%M')}  |  {len(rows)} Tokens"
+                  + (f"  ({hidden} etablierte ausgeblendet, --all zeigt sie)" if hidden else ""))
+            print_table(rows)
+        print("\nKein Finanzrat. Memecoins können jederzeit auf null fallen.")
+        if not a.watch:
+            break
+        time.sleep(a.watch * 60)
+
+
+if __name__ == "__main__":
+    main()
