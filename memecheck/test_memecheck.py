@@ -105,5 +105,28 @@ class ChainTests(unittest.TestCase):
         self.assertIn("FREEZE", f)
 
 
+class NewModeTests(unittest.TestCase):
+    def test_classify_x(self):
+        self.assertEqual(mc.classify_x([{"type": "twitter", "url": "https://x.com/elonmusk/status/123?s=20"}]),
+                         ("tweet", "Tweet von @elonmusk"))
+        self.assertEqual(mc.classify_x([{"type": "twitter", "url": "https://x.com/i/communities/99"}])[0], "community")
+        self.assertEqual(mc.classify_x([{"type": "twitter", "url": "https://x.com/MyCoin?s=11"}]),
+                         ("account", "@MyCoin"))
+        self.assertEqual(mc.classify_x([{"label": "Website", "url": "https://a.com"}]), ("none", "-"))
+
+    def test_analyze_new_flags_borrowed_tweet(self):
+        promo = {MINT: {"profile": True, "boost": 0, "cto": False, "new_pool": False,
+                        "links": [{"type": "twitter", "url": "https://x.com/elonmusk/status/1"}]}}
+        orig = mc.pairs_for
+        mc.pairs_for = lambda mints: [pair()]
+        try:
+            rows = mc.analyze_new(promo)
+        finally:
+            mc.pairs_for = orig
+        self.assertEqual(len(rows), 1)
+        self.assertIn("BORROWED_X", rows[0]["flags"])
+        self.assertEqual(mc.promo_text(rows[0]), "Profil")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -32,6 +32,23 @@ python memecheck.py --all           # auch etablierte Coins (RAY, JLP ...) zeige
 python memecheck.py --json          # Ausgabe als JSON
 ```
 
+### Neue und beworbene Coins (`--new`)
+
+```bash
+python memecheck.py --new
+```
+
+Zeigt neue Pools, frisch bezahlte DexScreener-Profile, Boosts und Community-Takeovers (CTO). Für jeden
+Coin siehst du:
+- **Werbung:** `Profil` (bezahltes Profil), `Boost N` (bezahlte Boosts), `CTO` (Community-Takeover)
+- **X:** eigener Account (`@name`), `X-Community` oder `Tweet von @jemand`. Ein fremder Tweet wird
+  als `BORROWED_X` markiert: Der Ersteller hängt sich an einen bekannten Tweet an. Dieser Account
+  wirbt **nicht** für den Coin.
+- Am Ende steht, wie viele der bezahlt beworbenen Coins unter 6 Stunden schon Rugpulls sind.
+
+Wie viel auf X oder Telegram über einen Coin geredet wird, misst memecheck nicht. Die frühere
+öffentliche Pump.fun-Schnittstelle für Kommentare verlangt inzwischen eine Anmeldung.
+
 Die Token-Adresse (Mint) findest du auf DexScreener oder Pump.fun. Bei Pump.fun-Tokens endet sie meist
 auf `pump`.
 

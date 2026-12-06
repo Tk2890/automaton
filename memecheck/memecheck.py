@@ -33,6 +33,10 @@ from pathlib import Path
 GECKO_TRENDING = "https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?page={page}&duration=1h"
 DS_BOOSTS = "https://api.dexscreener.com/token-boosts/top/v1"
 DS_TOKENS = "https://api.dexscreener.com/tokens/v1/solana/{mints}"
+DS_PROFILES = "https://api.dexscreener.com/token-profiles/latest/v1"
+DS_BOOSTS_LATEST = "https://api.dexscreener.com/token-boosts/latest/v1"
+DS_CTO = "https://api.dexscreener.com/community-takeovers/latest/v1"
+GECKO_NEW = "https://api.geckoterminal.com/api/v2/networks/solana/new_pools?page={page}"
 
 # Not memecoins: SOL, USDC, USDT
 SKIP = {
@@ -57,6 +61,7 @@ FLAGS = {
     "COPYCAT":    (15, "Mehrere Tokens mit gleichem Namen: Verwechslungsgefahr"),
     "NEW":        (10, "Jünger als 2 Stunden"),
     "BOOSTED":    (5,  "Bezahlte Werbung auf DexScreener"),
+    "BORROWED_X": (10, "Profil verlinkt den Tweet eines fremden Accounts statt eines eigenen"),
     "NO_SOCIALS": (5,  "Keine Socials hinterlegt"),
     "TINY":       (10, "Fast kein Handel"),
     "CURVE":      (10, "Noch auf der Bonding-Curve (nicht graduiert), Liquidität unbekannt"),
@@ -339,6 +344,130 @@ def print_detail(t: dict) -> None:
         print("  Keine Warnsignale gefunden. Das heißt NICHT, dass der Token sicher ist.")
 
 
+# ------------------------------------------------------------------ --new: promotion
+
+X_STATUS = re.compile(r"(?:x|twitter)\.com/([A-Za-z0-9_]{1,15})/status/", re.I)
+X_COMMUNITY = re.compile(r"(?:x|twitter)\.com/i/communities/", re.I)
+X_ACCOUNT = re.compile(r"(?:x|twitter)\.com/([A-Za-z0-9_]{1,15})/?(?:\?.*)?$", re.I)
+
+
+def classify_x(links: list[dict]) -> tuple[str, str]:
+    """Where does the project's X link lead? -> (kind, text)."""
+    for l in links or []:
+        url = str(l.get("url") or "")
+        if l.get("type") != "twitter" and "x.com" not in url and "twitter.com" not in url:
+            continue
+        if X_COMMUNITY.search(url):
+            return "community", "X-Community"
+        m = X_STATUS.search(url)
+        if m:
+            return "tweet", f"Tweet von @{m.group(1)}"
+        m = X_ACCOUNT.search(url)
+        if m:
+            return "account", f"@{m.group(1)}"
+        return "other", "X-Link"
+    return "none", "-"
+
+
+def fetch_promotions() -> dict[str, dict]:
+    """New pools + everything somebody paid for or took over, per mint."""
+    promo: dict[str, dict] = {}
+
+    def entry(m: str) -> dict:
+        return promo.setdefault(m, {"profile": False, "boost": 0, "cto": False,
+                                    "new_pool": False, "links": []})
+
+    def safe(url, what):
+        try:
+            return get_json(url) or []
+        except Exception as e:
+            print(f"! {what} nicht erreichbar: {e}", file=sys.stderr)
+            return []
+
+    for p in safe(DS_PROFILES, "DexScreener-Profile"):
+        if p.get("chainId") == "solana":
+            e = entry(p["tokenAddress"])
+            e["profile"] = True
+            e["links"] = p.get("links") or e["links"]
+    for url in (DS_BOOSTS_LATEST, DS_BOOSTS):
+        for b in safe(url, "DexScreener-Boosts"):
+            if b.get("chainId") == "solana":
+                e = entry(b["tokenAddress"])
+                e["boost"] = max(e["boost"], int(num(b.get("totalAmount") or b.get("amount"))))
+                e["links"] = e["links"] or b.get("links") or []
+    for c in safe(DS_CTO, "Community-Takeovers"):
+        if c.get("chainId") == "solana":
+            e = entry(c["tokenAddress"])
+            e["cto"] = True
+            e["links"] = e["links"] or c.get("links") or []
+    for page in (1, 2, 3):
+        d = safe(GECKO_NEW.format(page=page), "GeckoTerminal-Neue-Pools")
+        for p in (d.get("data", []) if isinstance(d, dict) else []):
+            entry(p["relationships"]["base_token"]["data"]["id"].split("_", 1)[1])["new_pool"] = True
+    return promo
+
+
+def analyze_new(promo: dict[str, dict], min_vol24: float = 3000) -> list[dict]:
+    boosted = {m for m, e in promo.items() if e["boost"]}
+    rows = []
+    for t in analyze(list(promo), boosted):
+        if established(t) or t["vol24"] < min_vol24:
+            continue
+        e = promo[t["mint"]]
+        kind, text = classify_x(e["links"])
+        t.update(profile=e["profile"], boost=e["boost"], cto=e["cto"], new_pool=e["new_pool"],
+                 x_kind=kind, x_text=text,
+                 telegram=any(l.get("type") == "telegram" for l in e["links"]))
+        if kind == "tweet" and not e["cto"]:
+            t["flags"].append("BORROWED_X")
+        t["risk"] = risk(t["flags"])
+        rows.append(t)
+    return rows
+
+
+def promo_text(t: dict) -> str:
+    parts = []
+    if t["profile"]:
+        parts.append("Profil")
+    if t["boost"]:
+        parts.append(f"Boost {t['boost']}")
+    if t["cto"]:
+        parts.append("CTO")
+    if not parts and t["new_pool"]:
+        parts.append("neu")
+    return "+".join(parts) or "-"
+
+
+def print_new(rows: list[dict]) -> None:
+    rows = sorted(rows, key=lambda t: t["age_h"])
+    print(f"\n{'Token':<11}{'Alter':>6}{'MCap':>7}{'24h%':>7}{'Tx24':>7}  {'Werbung':<16}{'X':<26}{'Risiko':<11} Flags")
+    print("-" * 120)
+    for t in rows:
+        x = t["x_text"] + (" +TG" if t["telegram"] else "")
+        flags = ",".join(f for f in t["flags"] if f != "BOOSTED") or "-"
+        print(f"{t['symbol'][:10]:<11}{age(t['age_h']):>6}{money(t['mcap']):>7}{t['ch24']:>7.0f}"
+              f"{t['buys24'] + t['sells24']:>7.0f}  {promo_text(t):<16}{x[:25]:<26}{verdict(t['risk']):<11} {flags}")
+
+    paid = [t for t in rows if t["profile"] or t["boost"]]
+    young = [t for t in paid if t["age_h"] < 6]
+    if young:
+        rugs = sum("RUG" in t["flags"] for t in young)
+        print(f"\nBezahlte Werbung, jünger als 6 h: {len(young)} Tokens, davon {rugs} schon Rugpull "
+              f"({rugs / len(young):.0%}).")
+    borrowed = [t for t in rows if "BORROWED_X" in t["flags"]]
+    if borrowed:
+        print(f"{len(borrowed)} Profile verlinken einen fremden Tweet. Das ist KEINE Werbung durch diesen Account.")
+    calm = [t for t in rows if t["risk"] < 30 and (t["profile"] or t["boost"] or t["cto"])
+            and not {"RUG", "DUMPING"} & set(t["flags"])]
+    print("\nBeworben und (noch) wenige Warnsignale (keine Empfehlung):")
+    for t in sorted(calm, key=lambda t: -t["vol24"])[:6]:
+        print(f"  {t['symbol']:<10} {promo_text(t):<14} {t['x_text']:<24} {t['url']}")
+    if not calm:
+        print("  keiner")
+    print("\nHinweis: Transaktionen sind keine Personen, viele davon sind Bots. Wie viel auf X oder"
+          "\nTelegram über einen Coin geredet wird, misst dieses Tool nicht.")
+
+
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description="Risiko-Check für Solana-Memecoins (kein Finanzrat).")
     ap.add_argument("mints", nargs="*", help="Token-Adresse(n); leer = aktuelle Trends scannen")
@@ -346,6 +475,8 @@ def main(argv=None) -> None:
     ap.add_argument("--json", action="store_true", help="JSON ausgeben")
     ap.add_argument("--no-chain", action="store_true", help="Holder-Check auslassen")
     ap.add_argument("--all", action="store_true", help="auch etablierte Coins (RAY, JLP ...) zeigen")
+    ap.add_argument("--new", action="store_true",
+                    help="neue und beworbene Coins: wer bezahlt, CTO, wohin der X-Link führt")
     a = ap.parse_args(argv)
 
     bad = [m for m in a.mints if not MINT_RE.match(m)]
@@ -355,6 +486,18 @@ def main(argv=None) -> None:
     chain = Chain(key) if key else None
 
     while True:
+        if a.new:
+            rows = analyze_new(fetch_promotions())
+            if a.json:
+                print(json.dumps(rows, indent=1, ensure_ascii=False))
+            else:
+                print(f"\nStand: {time.strftime('%Y-%m-%d %H:%M')}  |  {len(rows)} neue/beworbene Tokens")
+                print_new(rows)
+                print("\nKein Finanzrat. Memecoins können jederzeit auf null fallen.")
+            if not a.watch:
+                break
+            time.sleep(a.watch * 60)
+            continue
         boosted = set(boosted_mints())
         if a.mints:
             rows = analyze(a.mints, boosted, chain)
