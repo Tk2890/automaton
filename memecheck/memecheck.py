@@ -376,7 +376,8 @@ def main(argv=None) -> None:
             print(f"\nStand: {time.strftime('%Y-%m-%d %H:%M')}  |  {len(rows)} Tokens"
                   + (f"  ({hidden} etablierte ausgeblendet, --all zeigt sie)" if hidden else ""))
             print_table(rows)
-        print("\nKein Finanzrat. Memecoins können jederzeit auf null fallen.")
+        if not a.json:
+            print("\nKein Finanzrat. Memecoins können jederzeit auf null fallen.")
         if not a.watch:
             break
         time.sleep(a.watch * 60)
