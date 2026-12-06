@@ -46,6 +46,24 @@ Coin siehst du:
   wirbt **nicht** für den Coin.
 - Am Ende steht, wie viele der bezahlt beworbenen Coins unter 6 Stunden schon Rugpulls sind.
 
+### Echte Wallets statt Transaktionen (Bitquery, optional)
+
+Transaktionen sagen wenig, weil ein Bot tausende davon machen kann. Mit einem kostenlosen
+[Bitquery](https://account.bitquery.io)-Token zählt memecheck die **einzelnen Wallets**, die in der letzten
+Stunde gehandelt haben, getrennt nach Käufern und Verkäufern.
+
+```bash
+BITQUERY_TOKEN=dein-token python memecheck.py --new
+```
+
+Den Token bekommst du unter account.bitquery.io → Applications → Access Token.
+
+- Spalte `Wall1h`: Anzahl der Wallets in der letzten Stunde
+- `BOT_WALLETS`: mindestens 200 Trades, aber über 15 Trades pro Wallet, also eine Bot-Farm
+- `FEW_HOLDERS`: über 20 K $ Volumen, aber weniger als 15 Wallets
+
+Ohne Token läuft alles wie bisher. Mit `--no-bitquery` schaltest du es ab.
+
 ### Selbst nachschauen: Kommentare und X im Browser (`--open`)
 
 ```bash

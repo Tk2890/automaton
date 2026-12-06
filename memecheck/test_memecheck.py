@@ -155,5 +155,70 @@ class OpenTests(unittest.TestCase):
         self.assertEqual(len(calls), 4)
 
 
+class FakeBitquery(mc.Bitquery):
+    def __init__(self, rows):
+        super().__init__("t")
+        self.rows, self.calls = rows, []
+
+    def post(self, variables):
+        self.calls.append(variables)
+        return {"data": {"Solana": {"DEXTradeByTokens": self.rows}}}
+
+
+class BitqueryTests(unittest.TestCase):
+    def row(self, traders, trades, mint=MINT):
+        return {"Trade": {"Currency": {"MintAddress": mint}}, "traders": str(traders),
+                "buyers": traders // 2, "sellers": traders // 2, "trades": str(trades)}
+
+    def run_analyze(self, rows):
+        orig = mc.pairs_for
+        mc.pairs_for = lambda mints: [pair()]
+        try:
+            return mc.analyze([MINT], set(), bq=FakeBitquery(rows))[0]
+        finally:
+            mc.pairs_for = orig
+
+    def test_real_wallets_no_flags(self):
+        t = self.run_analyze([self.row(300, 900)])
+        self.assertEqual(t["wallets"]["traders"], 300)
+        self.assertNotIn("BOT_WALLETS", t["flags"])
+
+    def test_bot_farm(self):
+        t = self.run_analyze([self.row(20, 2000)])
+        self.assertIn("BOT_WALLETS", t["flags"])
+
+    def test_few_wallets_despite_volume(self):
+        t = self.run_analyze([self.row(5, 40)])  # pair() has 20K vol1h
+        self.assertNotIn("FEW_HOLDERS", t["flags"])
+        orig = mc.pairs_for
+        mc.pairs_for = lambda mints: [pair(vol1h=50_000)]
+        try:
+            t = mc.analyze([MINT], set(), bq=FakeBitquery([self.row(5, 40)]))[0]
+        finally:
+            mc.pairs_for = orig
+        self.assertIn("FEW_HOLDERS", t["flags"])
+
+    def test_no_trades_means_zero_wallets(self):
+        t = self.run_analyze([])
+        self.assertEqual(t["wallets"]["traders"], 0)
+
+    def test_batches_of_40(self):
+        bq = FakeBitquery([])
+        bq.wallets([f"m{i}" for i in range(95)])
+        self.assertEqual([len(c["mints"]) for c in bq.calls], [40, 40, 15])
+
+    def test_errors_do_not_break_scan(self):
+        class Broken(mc.Bitquery):
+            def post(self, v):
+                raise RuntimeError("401")
+        orig = mc.pairs_for
+        mc.pairs_for = lambda mints: [pair()]
+        try:
+            t = mc.analyze([MINT], set(), bq=Broken("t"))[0]
+        finally:
+            mc.pairs_for = orig
+        self.assertNotIn("wallets", t)
+
+
 if __name__ == "__main__":
     unittest.main()

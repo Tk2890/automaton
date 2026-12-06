@@ -66,6 +66,8 @@ FLAGS = {
     "NEW":        (10, "Jünger als 2 Stunden"),
     "BOOSTED":    (5,  "Bezahlte Werbung auf DexScreener"),
     "BORROWED_X": (10, "Profil verlinkt den Tweet eines fremden Accounts statt eines eigenen"),
+    "BOT_WALLETS": (25, "Wenige Wallets machen sehr viele Trades: Bot-Farm statt echter Käufer"),
+    "FEW_HOLDERS": (15, "Kaum echte Wallets handeln, trotz Volumen"),
     "NO_SOCIALS": (5,  "Keine Socials hinterlegt"),
     "TINY":       (10, "Fast kein Handel"),
     "CURVE":      (10, "Noch auf der Bonding-Curve (nicht graduiert), Liquidität unbekannt"),
@@ -272,7 +274,72 @@ class Chain:
 
 # ------------------------------------------------------------------ main flows
 
-def analyze(mints: list[str], boosted: set[str], chain: Chain | None = None) -> list[dict]:
+# ------------------------------------------------------------------ bitquery (optional)
+
+BITQUERY_URL = os.environ.get("BITQUERY_URL", "https://streaming.bitquery.io/eap")
+BITQUERY_QUERY = """query ($mints: [String!], $since: DateTime) {
+  Solana {
+    DEXTradeByTokens(
+      where: {Trade: {Currency: {MintAddress: {in: $mints}}}, Block: {Time: {since: $since}},
+              Transaction: {Result: {Success: true}}}
+    ) {
+      Trade { Currency { MintAddress } }
+      traders: uniq(of: Trade_Account_Owner)
+      buyers: uniq(of: Trade_Account_Owner, if: {Trade: {Side: {Type: {is: buy}}}})
+      sellers: uniq(of: Trade_Account_Owner, if: {Trade: {Side: {Type: {is: sell}}}})
+      trades: count
+    }
+  }
+}"""
+
+
+class Bitquery:
+    """Counts real wallets (unique owners) per token, instead of raw transactions."""
+
+    def __init__(self, token: str, url: str = BITQUERY_URL):
+        self.token, self.url = token, url
+
+    def post(self, variables: dict) -> dict:
+        body = json.dumps({"query": BITQUERY_QUERY, "variables": variables}).encode()
+        req = urllib.request.Request(self.url, data=body, headers={
+            "Content-Type": "application/json", "Authorization": f"Bearer {self.token}",
+            "User-Agent": "memecheck/1.0"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            out = json.loads(r.read())
+        if out.get("errors"):
+            raise RuntimeError(str(out["errors"][0].get("message", "bitquery error"))[:120])
+        return out
+
+    def wallets(self, mints: list[str], hours: float = 1) -> dict[str, dict]:
+        since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - hours * 3600))
+        result: dict[str, dict] = {}
+        for i in range(0, len(mints), 40):
+            data = self.post({"mints": mints[i:i + 40], "since": since})
+            for row in (data.get("data") or {}).get("Solana", {}).get("DEXTradeByTokens") or []:
+                mint = row["Trade"]["Currency"]["MintAddress"]
+                result[mint] = {k: int(num(row.get(k))) for k in ("traders", "buyers", "sellers", "trades")}
+        return result
+
+
+def wallet_flags(t: dict) -> list[str]:
+    w = t.get("wallets")
+    if not w:
+        return []
+    f = []
+    if w["trades"] >= 200 and w["trades"] / max(w["traders"], 1) > 15:
+        f.append("BOT_WALLETS")
+    if t["vol1h"] > 20_000 and w["traders"] < 15:
+        f.append("FEW_HOLDERS")
+    return f
+
+
+def bitquery_client() -> Bitquery | None:
+    tok = os.environ.get("BITQUERY_TOKEN", "")
+    return Bitquery(tok) if tok else None
+
+
+def analyze(mints: list[str], boosted: set[str], chain: Chain | None = None,
+            bq: Bitquery | None = None) -> list[dict]:
     mints = [m for m in dict.fromkeys(mints) if m not in SKIP]
     pairs = pairs_for(mints)
     out = []
@@ -284,6 +351,15 @@ def analyze(mints: list[str], boosted: set[str], chain: Chain | None = None) -> 
         if m in boosted:
             t["flags"].append("BOOSTED")
         out.append(t)
+    if bq and out:
+        try:
+            w = bq.wallets([t["mint"] for t in out])
+            for t in out:
+                # no row = no successful trade in the last hour
+                t["wallets"] = w.get(t["mint"], {"traders": 0, "buyers": 0, "sellers": 0, "trades": 0})
+                t["flags"] += wallet_flags(t)
+        except Exception as e:
+            print(f"! Bitquery-Abfrage fehlgeschlagen: {str(e)[:120]}", file=sys.stderr)
     names = Counter(t["symbol"].lower() for t in out)
     for t in out:
         if names[t["symbol"].lower()] > 1:
@@ -313,13 +389,18 @@ def age(h: float) -> str:
     return f"{h:.1f}h" if h < 48 else f"{h / 24:.0f}d"
 
 
+def wallets_col(t: dict) -> str:
+    w = t.get("wallets")
+    return f"{w['traders']}" if w else "-"
+
+
 def print_table(rows: list[dict]) -> None:
     rows = sorted(rows, key=lambda t: (t["risk"], -t["vol1h"]))
-    print(f"\n{'Token':<11}{'Alter':>6}{'MCap':>8}{'Liq':>7}{'Vol1h':>7}{'1h%':>7}{'24h%':>8}  Risiko      Flags")
-    print("-" * 100)
+    print(f"\n{'Token':<11}{'Alter':>6}{'MCap':>8}{'Liq':>7}{'Vol1h':>7}{'Wall1h':>7}{'1h%':>7}{'24h%':>8}  Risiko      Flags")
+    print("-" * 107)
     for t in rows:
         print(f"{t['symbol'][:10]:<11}{age(t['age_h']):>6}{money(t['mcap']):>8}{money(t['liq']):>7}"
-              f"{money(t['vol1h']):>7}{t['ch1h']:>7.0f}{t['ch24']:>8.0f}  {verdict(t['risk']):<11} "
+              f"{money(t['vol1h']):>7}{wallets_col(t):>7}{t['ch1h']:>7.0f}{t['ch24']:>8.0f}  {verdict(t['risk']):<11} "
               f"{','.join(t['flags']) or '-'}")
     clean = momentum_candidates(rows)
     print("\nMomentum mit wenigen Warnsignalen (keine Empfehlung, nur ein Startpunkt für eigene Recherche):")
@@ -336,6 +417,11 @@ def print_detail(t: dict) -> None:
     print(f"Volumen 1h {money(t['vol1h'])}$ / 24h {money(t['vol24'])}$")
     print(f"Kurs 5m {t['ch5m']:+.0f}% | 1h {t['ch1h']:+.0f}% | 6h {t['ch6h']:+.0f}% | 24h {t['ch24']:+.0f}%")
     print(f"Käufe/Verkäufe 1h {t['buys1h']:.0f}/{t['sells1h']:.0f} | 24h {t['buys24']:.0f}/{t['sells24']:.0f}")
+    if "wallets" in t:
+        w = t["wallets"]
+        per = w["trades"] / max(w["traders"], 1)
+        print(f"Echte Wallets 1h (Bitquery): {w['traders']} ({w['buyers']} Käufer, {w['sellers']} Verkäufer), "
+              f"{w['trades']} Trades = {per:.1f} Trades pro Wallet")
     if "top10_pct" in t:
         print(f"Top-10-Holder (ohne Pool): {t['top10_pct']}%")
     if "chain_error" in t:
@@ -462,10 +548,10 @@ def fetch_promotions() -> dict[str, dict]:
     return promo
 
 
-def analyze_new(promo: dict[str, dict], min_vol24: float = 3000) -> list[dict]:
+def analyze_new(promo: dict[str, dict], min_vol24: float = 3000, bq: Bitquery | None = None) -> list[dict]:
     boosted = {m for m, e in promo.items() if e["boost"]}
     rows = []
-    for t in analyze(list(promo), boosted):
+    for t in analyze(list(promo), boosted, bq=bq):
         if established(t) or t["vol24"] < min_vol24:
             continue
         e = promo[t["mint"]]
@@ -495,13 +581,13 @@ def promo_text(t: dict) -> str:
 
 def print_new(rows: list[dict]) -> None:
     rows = sorted(rows, key=lambda t: t["age_h"])
-    print(f"\n{'Token':<11}{'Alter':>6}{'MCap':>7}{'24h%':>7}{'Tx24':>7}  {'Werbung':<16}{'X':<26}{'Risiko':<11} Flags")
-    print("-" * 120)
+    print(f"\n{'Token':<11}{'Alter':>6}{'MCap':>7}{'24h%':>7}{'Tx24':>7}{'Wall1h':>7}  {'Werbung':<16}{'X':<26}{'Risiko':<11} Flags")
+    print("-" * 127)
     for t in rows:
         x = t["x_text"] + (" +TG" if t["telegram"] else "")
         flags = ",".join(f for f in t["flags"] if f != "BOOSTED") or "-"
         print(f"{t['symbol'][:10]:<11}{age(t['age_h']):>6}{money(t['mcap']):>7}{t['ch24']:>7.0f}"
-              f"{t['buys24'] + t['sells24']:>7.0f}  {promo_text(t):<16}{x[:25]:<26}{verdict(t['risk']):<11} {flags}")
+              f"{t['buys24'] + t['sells24']:>7.0f}{wallets_col(t):>7}  {promo_text(t):<16}{x[:25]:<26}{verdict(t['risk']):<11} {flags}")
 
     paid = [t for t in rows if t["profile"] or t["boost"]]
     young = [t for t in paid if t["age_h"] < 6]
@@ -528,6 +614,7 @@ def main(argv=None) -> None:
     ap.add_argument("--watch", type=float, metavar="MIN", help="Scan alle MIN Minuten wiederholen")
     ap.add_argument("--json", action="store_true", help="JSON ausgeben")
     ap.add_argument("--no-chain", action="store_true", help="Holder-Check auslassen")
+    ap.add_argument("--no-bitquery", action="store_true", help="Wallet-Zählung über Bitquery auslassen")
     ap.add_argument("--all", action="store_true", help="auch etablierte Coins (RAY, JLP ...) zeigen")
     ap.add_argument("--new", action="store_true",
                     help="neue und beworbene Coins: wer bezahlt, CTO, wohin der X-Link führt")
@@ -542,10 +629,11 @@ def main(argv=None) -> None:
         sys.exit(f"Keine gültige Solana-Adresse: {bad[0]}")
     key = "" if a.no_chain else helius_key()
     chain = Chain(key) if key else None
+    bq = None if a.no_bitquery else bitquery_client()
 
     while True:
         if a.new:
-            rows = analyze_new(fetch_promotions())
+            rows = analyze_new(fetch_promotions(), bq=bq)
             if a.json:
                 print(json.dumps(rows, indent=1, ensure_ascii=False))
             else:
@@ -560,12 +648,12 @@ def main(argv=None) -> None:
             continue
         boosted = set(boosted_mints())
         if a.mints:
-            rows = analyze(a.mints, boosted, chain)
+            rows = analyze(a.mints, boosted, chain, bq)
             if not rows:
                 print("Kein Handelspaar auf DexScreener gefunden.")
         else:
             # Holder check for the whole list would burn Helius credits: only with explicit mints.
-            rows = analyze(trending_mints() + list(boosted), boosted, None)
+            rows = analyze(trending_mints() + list(boosted), boosted, None, bq)
             hidden = 0 if a.all else sum(established(t) for t in rows)
             rows = rows if a.all else [t for t in rows if not established(t)]
         if a.json:
