@@ -22,23 +22,21 @@ verdoppelt als schnelle. **Diese Zahl ist nicht unabhängig geprüft.**
 | Graduierungen | Helius-Webhook (Anrufe von außen) | PumpPortal-WebSocket (QLO verbindet sich selbst) |
 | Telegram | Webhook | Long Polling (QLO fragt selbst ab) |
 | Offene Ports | ja | **keine** |
+| Kosten | Helius-Account nötig | **kostenlos**, kein Account außer Telegram (öffentlicher Solana-Zugang) |
 | Zugriff | jeder mit Kanal-Mitgliedschaft | zusätzlich eine Liste erlaubter Nutzer (`allowed_users`) |
 | Sonstiges | | Token-Namen werden escaped, damit kein HTML eingeschleust werden kann, Alerts werden in `data/alerts.csv` protokolliert, `/status`-Befehl, Tests |
 
 ## Einrichtung (etwa 10 Minuten)
 
-### 1. Keys besorgen
+### 1. Telegram-Bot anlegen (kostenlos)
 
-**Helius API-Key** (kostenlos):
-1. Auf [dashboard.helius.dev](https://dashboard.helius.dev) registrieren.
-2. Den API-Key aus dem Dashboard kopieren.
+Mehr brauchst du nicht. Die Blockchain-Daten holt QLO über den kostenlosen öffentlichen Solana-Zugang.
 
-**Telegram-Bot** (kostenlos):
 1. In Telegram [@BotFather](https://t.me/BotFather) öffnen und `/newbot` senden.
 2. Name und Benutzername wählen, dann den Token kopieren (sieht so aus: `123456:ABC-...`).
 3. Deine eigene Telegram-ID holst du dir bei [@userinfobot](https://t.me/userinfobot).
 
-> Diese Keys gehören nur in deine `config.json` auf deinem Rechner. Schick sie niemandem und
+> Der Bot-Token gehört nur in deine `config.json` auf deinem Rechner. Schick sie niemandem und
 > committe sie nicht. `config.json` ist bereits in `.gitignore`.
 
 ### 2. Installieren
@@ -67,21 +65,23 @@ copy config.example.json config.json
 
 ```json
 {
-  "helius_key": "dein-helius-key",
   "tg_token": "123456:ABC-dein-bot-token",
   "allowed_users": [123456789],
   "channel": "",
-  "min_age_hours": 6
+  "min_age_hours": 6,
+  "helius_key": "",
+  "rpc_url": ""
 }
 ```
 
 | Feld | Bedeutung |
 |---|---|
-| `helius_key` | Pflicht. Damit misst QLO die Zeit auf der Curve. |
 | `tg_token` | Optional. Leer lassen, dann erscheinen die Alerts nur in der Konsole. |
 | `allowed_users` | Deine Telegram-ID(s). Nur diese Personen bekommen Alerts. `[]` heißt: jeder, der den Bot findet. |
 | `channel` | Optional. Wenn gesetzt, bekommen nur Mitglieder dieses Kanals Alerts. Der Bot muss dort Admin sein. |
 | `min_age_hours` | Mindestzeit auf der Curve. Höher: weniger, strengere Alerts. Standard ist `6`. |
+| `helius_key` | Optional. Leer lassen, dann nutzt QLO den kostenlosen öffentlichen Solana-Zugang. |
+| `rpc_url` | Optional. Ein eigener Solana-RPC-Zugang, der Vorrang vor allem anderen hat. |
 
 ### 4. Starten
 
@@ -118,14 +118,17 @@ mindestens `min_age_hours` auf der Curve war. An ruhigen Tagen kann das Stunden 
 | Befehl | |
 |---|---|
 | `/start` | Alerts abonnieren |
-| `/status` | Laufzeit, Graduierungen, Alerts, Helius-Calls |
+| `/status` | Laufzeit, Graduierungen, Alerts, RPC-Calls |
 | `/stop` | Alerts abbestellen |
 
 ## Kosten
 
-Helius Free (1 Mio. Credits pro Monat) reicht normalerweise. Pro Graduierung fallen ein paar Calls an,
-und die Suche bricht ab, sobald die Schwelle erreicht ist. Schau in den ersten Tagen im Helius-Dashboard
-nach dem Verbrauch. PumpPortal und Telegram sind kostenlos.
+**Keine.** PumpPortal, der öffentliche Solana-Zugang, DexScreener (für Namen älterer Tokens) und
+Telegram sind kostenlos.
+
+Der öffentliche Zugang begrenzt die Zahl der Anfragen. QLO fragt deshalb gemächlich ab und wartet
+automatisch, wenn es zu viele werden. Pro Graduierung fallen meist nur 1 bis 3 Anfragen an. Sollte
+es trotzdem eng werden, trägst du einen `helius_key` oder eine eigene `rpc_url` ein.
 
 ## Tests
 
@@ -133,7 +136,7 @@ nach dem Verbrauch. PumpPortal und Telegram sind kostenlos.
 ./venv/bin/python -m unittest test_qlo
 ```
 
-Die Tests laufen komplett offline mit simuliertem Helius und Telegram.
+Die Tests laufen komplett offline mit simuliertem Solana-Zugang und Telegram.
 
 ## Bekannte Grenzen
 

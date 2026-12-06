@@ -7,8 +7,10 @@ version needs no domain and no open port. It connects out on its own:
 
   * graduations (migrations to PumpSwap) come in live through the free
     PumpPortal WebSocket (wss://pumpportal.fun/api/data, subscribeMigration)
-  * how long the token sat on the bonding curve is measured through Helius RPC,
-    exactly as in the original (getSignaturesForAddress, paging backwards)
+  * how long the token sat on the bonding curve is measured over Solana RPC,
+    exactly as in the original (getSignaturesForAddress, paging backwards).
+    By default the FREE public endpoint is used, no account needed. A Helius key
+    or any other RPC URL (rpc_url) is optional and only makes it faster.
   * Telegram is read by long polling (getUpdates) instead of a webhook
 
 It runs on any computer with Python 3.10+ and an internet connection: a
@@ -43,6 +45,8 @@ CONFIG_PATH = Path(os.environ.get("QLO_CONFIG", BASE / "config.json"))
 DATA_DIR = Path(os.environ.get("QLO_DATA", BASE / "data"))
 
 PUMPPORTAL_WS = "wss://pumpportal.fun/api/data"
+PUBLIC_RPC = "https://api.mainnet-beta.solana.com"
+DEXSCREENER_TOKEN = "https://api.dexscreener.com/tokens/v1/solana/{mint}"
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 
 log = logging.getLogger("qlo")
@@ -56,9 +60,10 @@ def load_config(path: Path = CONFIG_PATH) -> dict:
             f"{path} fehlt. Kopiere config.example.json nach config.json und trage deine Keys ein."
         )
     cfg = json.loads(path.read_text(encoding="utf-8"))
-    key = str(cfg.get("helius_key", ""))
-    if not key or key.startswith("PUT_"):
-        raise SystemExit("helius_key fehlt in config.json (Gratis-Key: dashboard.helius.dev).")
+    key = str(cfg.get("helius_key", "") or "")
+    cfg["helius_key"] = "" if key.startswith("PUT_") else key
+    url = str(cfg.get("rpc_url", "") or "")
+    cfg["rpc_url"] = "" if url.startswith("PUT_") else url
     tok = str(cfg.get("tg_token", ""))
     if tok.startswith("PUT_"):
         cfg["tg_token"] = ""
@@ -136,22 +141,43 @@ class Telegram:
 
 # --------------------------------------------------------------------- rpc
 
-class Helius:
-    def __init__(self, key: str, state: State):
-        self.url = f"https://mainnet.helius-rpc.com/?api-key={key}"
+def rpc_url_for(cfg: dict) -> str:
+    """rpc_url from config wins, then Helius with a key, else the free public endpoint."""
+    if cfg.get("rpc_url"):
+        return cfg["rpc_url"]
+    if cfg.get("helius_key"):
+        return f"https://mainnet.helius-rpc.com/?api-key={cfg['helius_key']}"
+    return PUBLIC_RPC
+
+
+class Rpc:
+    def __init__(self, url: str, state: State):
+        self.url = url
         self.state = state
+        self.public = url == PUBLIC_RPC
+        self.is_helius = "helius-rpc.com" in url
 
     def call(self, method: str, params):
         body = json.dumps({"jsonrpc": "2.0", "id": 1,
                            "method": method, "params": params}).encode()
-        req = urllib.request.Request(self.url, data=body, method="POST")
-        req.add_header("Content-Type", "application/json")
-        self.state.stats["rpc"] += 1
-        with urllib.request.urlopen(req, timeout=25) as r:
-            out = json.loads(r.read())
-        if "error" in out:
-            raise RuntimeError(f"helius {method}: {out['error'].get('message', 'error')}")
-        return out
+        for attempt in range(4):
+            req = urllib.request.Request(self.url, data=body, method="POST")
+            req.add_header("Content-Type", "application/json")
+            self.state.stats["rpc"] += 1
+            try:
+                with urllib.request.urlopen(req, timeout=25) as r:
+                    out = json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                if e.code == 429 and attempt < 3:  # public endpoint: rate limit, back off
+                    time.sleep(2 ** (attempt + 1))
+                    continue
+                raise RuntimeError(f"rpc {method}: HTTP {e.code}") from None
+            if self.public:
+                time.sleep(0.15)  # stay politely under the public rate limit
+            if "error" in out:
+                raise RuntimeError(f"rpc {method}: {out['error'].get('message', 'error')}")
+            return out
+        raise RuntimeError(f"rpc {method}: rate limited")
 
     def age_minutes(self, mint: str, grad_ts: float, min_age_h: float) -> float | None:
         """How long the token lived before graduating.
@@ -184,12 +210,38 @@ class Helius:
         return (grad_ts - oldest) / 60
 
     def token_meta(self, mint: str) -> tuple[str, str]:
+        """Symbol and name. Free: pump.fun tokens carry them on chain (Token-2022
+        metadata extension); older tokens fall back to DexScreener."""
+        if self.is_helius:
+            try:
+                a = self.call("getAsset", {"id": mint}).get("result") or {}
+                md = (a.get("content") or {}).get("metadata") or {}
+                if md.get("symbol"):
+                    return str(md.get("symbol", "")), str(md.get("name", ""))
+            except Exception:
+                pass
         try:
-            a = self.call("getAsset", {"id": mint}).get("result") or {}
-            md = (a.get("content") or {}).get("metadata") or {}
-            return str(md.get("symbol", "")), str(md.get("name", ""))
+            acc = self.call("getAccountInfo", [mint, {"encoding": "jsonParsed"}]).get("result") or {}
+            info = (((acc.get("value") or {}).get("data") or {}).get("parsed") or {}).get("info") or {}
+            for ext in info.get("extensions") or []:
+                if ext.get("extension") == "tokenMetadata":
+                    st = ext.get("state") or {}
+                    if st.get("symbol"):
+                        return str(st.get("symbol", "")), str(st.get("name", ""))
         except Exception:
-            return "", ""
+            pass
+        try:
+            req = urllib.request.Request(DEXSCREENER_TOKEN.format(mint=mint),
+                                         headers={"Accept": "application/json", "User-Agent": "qlo"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                pairs = json.loads(r.read()) or []
+            for p in pairs:
+                bt = p.get("baseToken") or {}
+                if bt.get("address") == mint:
+                    return str(bt.get("symbol", "")), str(bt.get("name", ""))
+        except Exception:
+            pass
+        return "", ""
 
 
 # ------------------------------------------------------------------ alerts
@@ -232,7 +284,7 @@ class App:
         self.cfg = cfg
         self.state = state or State(DATA_DIR)
         self.tg = Telegram(cfg["tg_token"])
-        self.rpc = Helius(cfg["helius_key"], self.state)
+        self.rpc = Rpc(rpc_url_for(cfg), self.state)
         self.min_age_h = cfg["min_age_hours"]
         self.channel = cfg["channel"]
         self.allowed = cfg["allowed_users"]
@@ -386,7 +438,7 @@ class App:
             self.tg.send(uid, (
                 f"<b>QLO läuft</b> seit {up:.1f} h\n"
                 f"Events: {s['events']}\nGraduierungen: {s['graduations']}\n"
-                f"Alerts: {s['alerts']}\nHelius-Calls: {s['rpc']}\n"
+                f"Alerts: {s['alerts']}\nRPC-Calls: {s['rpc']}\n"
                 f"Schwelle: {self.min_age_h:g} h\nAbonnenten: {n}"
             ))
 
@@ -444,11 +496,13 @@ class App:
         while True:
             time.sleep(600)
             s = self.state.stats
-            log.info("Status: events=%d graduierungen=%d alerts=%d helius_calls=%d",
+            log.info("Status: events=%d graduierungen=%d alerts=%d rpc_calls=%d",
                      s["events"], s["graduations"], s["alerts"], s["rpc"])
 
     def run(self) -> None:
-        log.info("QLO startet. Schwelle: %g h auf der Curve.", self.min_age_h)
+        log.info("QLO startet. Schwelle: %g h auf der Curve. RPC: %s", self.min_age_h,
+                 "öffentlich (kostenlos)" if self.rpc.public else
+                 ("Helius" if self.rpc.is_helius else "eigene rpc_url"))
         for target in (self.worker, self.telegram_loop, self.report_loop):
             threading.Thread(target=target, daemon=True).start()
         asyncio.run(self.stream())

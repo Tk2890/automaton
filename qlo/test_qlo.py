@@ -108,7 +108,7 @@ class TelegramTests(unittest.TestCase):
 class AgeWalkTests(unittest.TestCase):
     def test_paging_stops_at_threshold(self):
         state = qlo.State(Path(tempfile.mkdtemp()))
-        h = qlo.Helius("k", state)
+        h = qlo.Rpc(qlo.PUBLIC_RPC, state)
         grad = 100_000
         pages = [
             {"result": [{"signature": f"a{i}", "blockTime": grad - 10 * i} for i in range(1000)]},
@@ -122,11 +122,16 @@ class AgeWalkTests(unittest.TestCase):
 
 
 class ConfigTests(unittest.TestCase):
-    def test_placeholder_key_is_rejected(self):
+    def test_no_key_means_free_public_rpc(self):
         p = Path(tempfile.mkdtemp()) / "config.json"
         p.write_text('{"helius_key": "PUT_YOUR_HELIUS_API_KEY_HERE"}')
-        with self.assertRaises(SystemExit):
-            qlo.load_config(p)
+        cfg = qlo.load_config(p)
+        self.assertEqual(cfg["helius_key"], "")
+        self.assertEqual(qlo.rpc_url_for(cfg), qlo.PUBLIC_RPC)
+
+    def test_rpc_priority(self):
+        self.assertIn("helius", qlo.rpc_url_for({"helius_key": "k", "rpc_url": ""}))
+        self.assertEqual(qlo.rpc_url_for({"helius_key": "k", "rpc_url": "https://x"}), "https://x")
 
     def test_placeholder_tg_token_means_console_only(self):
         p = Path(tempfile.mkdtemp()) / "config.json"
@@ -134,6 +139,32 @@ class ConfigTests(unittest.TestCase):
         cfg = qlo.load_config(p)
         self.assertEqual(cfg["tg_token"], "")
         self.assertEqual(cfg["allowed_users"], {"123"})
+
+
+class MetaTests(unittest.TestCase):
+    def rpc(self, account):
+        r = qlo.Rpc(qlo.PUBLIC_RPC, qlo.State(Path(tempfile.mkdtemp())))
+        r.call = lambda m, p: {"result": account}
+        return r
+
+    def test_symbol_from_token2022_metadata(self):
+        acc = {"value": {"data": {"parsed": {"info": {"extensions": [
+            {"extension": "tokenMetadata", "state": {"symbol": "MEME", "name": "Meme Coin"}}]}}}}}
+        self.assertEqual(self.rpc(acc).token_meta(MINT), ("MEME", "Meme Coin"))
+
+    def test_fallback_to_dexscreener(self):
+        import io, json as _j
+        orig = qlo.urllib.request.urlopen
+        body = _j.dumps([{"baseToken": {"address": MINT, "symbol": "OLD", "name": "Old Coin"}}]).encode()
+
+        class Resp(io.BytesIO):
+            def __enter__(s): return s
+            def __exit__(s, *a): return False
+        qlo.urllib.request.urlopen = lambda req, timeout=0: Resp(body)
+        try:
+            self.assertEqual(self.rpc({"value": None}).token_meta(MINT), ("OLD", "Old Coin"))
+        finally:
+            qlo.urllib.request.urlopen = orig
 
 
 if __name__ == "__main__":
