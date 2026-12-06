@@ -380,10 +380,24 @@ class LaunchTests(unittest.TestCase):
         self.assertIn("DEV_HOLDS", flags)
 
     def test_clean_launch(self):
-        c = LaunchChain([("create", 100, "DEV", 20_000_000), ("next", 102, "Y", 10)], dev_now=0)
+        c = LaunchChain([("create", 100, "DEV", 20_000_000), ("next", 102, "Y", 10)], dev_now=20_000_000)
         flags, info = c.launch(MINT, supply=1_000_000_000)
-        self.assertEqual(flags, [])
-        self.assertEqual(info["dev_pct"], 0)
+        self.assertEqual(flags, [])  # 2 % bought, 2 % still held: neither DEV_HOLDS nor DEV_EXITED
+        self.assertEqual(info["dev_pct"], 2.0)
+
+    def test_dev_exited_young_token(self):
+        c = LaunchChain([("create", 100, "DEV", 17_500_000)], dev_now=0)
+        flags, info = c.launch(MINT, supply=1_000_000_000, age_h=1.2)
+        self.assertEqual(info["dev_initial_pct"], 1.75)
+        self.assertIn("DEV_EXITED", flags)
+
+    def test_dev_exit_on_old_token_is_normal(self):
+        c = LaunchChain([("create", 100, "DEV", 17_500_000)], dev_now=0)
+        self.assertNotIn("DEV_EXITED", c.launch(MINT, supply=1e9, age_h=500)[0])
+
+    def test_tiny_dev_buy_sold_is_not_flagged(self):
+        c = LaunchChain([("create", 100, "DEV", 1_000_000)], dev_now=0)  # 0.1 %
+        self.assertNotIn("DEV_EXITED", c.launch(MINT, supply=1e9, age_h=1)[0])
 
     def test_snipers(self):
         c = LaunchChain([("create", 100, "DEV", 0), ("b1", 100, "X1", 10)], dev_now=0)

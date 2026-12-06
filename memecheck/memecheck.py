@@ -70,6 +70,7 @@ FLAGS = {
     "BUNDLED":    (25, "Beim Start kauften 3+ Wallets im selben Block: gebündelter Start, typisch für Rugpulls"),
     "DEV_HOLDS":  (20, "Der Ersteller hält noch über 5 % aller Tokens und kann jederzeit verkaufen"),
     "SNIPED":     (5,  "1-2 Wallets kauften schon im Startblock mit (Sniper)"),
+    "DEV_EXITED": (20, "Der Ersteller hat seine Start-Tokens schon fast komplett verkauft (junger Coin)"),
     "BOT_WALLETS": (25, "Wenige Wallets machen sehr viele Trades: Bot-Farm statt echter Käufer"),
     "FEW_HOLDERS": (15, "Kaum echte Wallets handeln, trotz Volumen"),
     "NO_SOCIALS": (5,  "Keine Socials hinterlegt"),
@@ -263,7 +264,7 @@ class Chain:
         """Rights, launch (bundle/dev) and holder concentration."""
         flags, info = self._rights_and_holders(t)
         try:
-            f, i = self.launch(t["mint"], info.get("supply", 0))
+            f, i = self.launch(t["mint"], info.get("supply", 0), age_h=t.get("age_h", 0))
             flags += f
             info.update(i)
         except Exception as e:
@@ -318,7 +319,8 @@ class Chain:
                        if b.get("mint") == mint and b.get("owner") == payer)
         return payer, bal(meta.get("postTokenBalances")) - bal(meta.get("preTokenBalances"))
 
-    def launch(self, mint: str, supply: float, max_pages: int = 25) -> tuple[list[str], dict]:
+    def launch(self, mint: str, supply: float, max_pages: int = 25,
+               age_h: float = 0) -> tuple[list[str], dict]:
         """Bundle and dev check, the two checks every memecoin trading guide names.
 
         Pages back to the token's very first transactions. Wallets other than the
@@ -371,6 +373,11 @@ class Chain:
             info["dev_initial_pct"] = round(dev_initial / supply * 100, 2)
             if info["dev_pct"] > 5:
                 flags.append("DEV_HOLDS")
+            # Creator bought a real bag at launch and has already sold ~all of it,
+            # within the first two days: often an abandoned or cash-out launch.
+            if (age_h < 48 and info["dev_initial_pct"] >= 0.5
+                    and info["dev_pct"] <= info["dev_initial_pct"] * 0.1):
+                flags.append("DEV_EXITED")
         return flags, info
 
 

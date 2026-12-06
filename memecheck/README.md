@@ -116,6 +116,7 @@ Mit `--no-chain` lässt du Rechte und Holder aus, mit `--no-wallets` die Wallet-
 | `BORROWED_X` | 10 | Profil verlinkt den Tweet eines fremden Accounts statt eines eigenen (`--new`) |
 | `BUNDLED` | 25 | Beim Start kauften 3+ fremde Wallets im selben Block: gebündelter Start *(Einzelprüfung)* |
 | `DEV_HOLDS` | 20 | Der Ersteller hält noch über 5 % aller Tokens *(Einzelprüfung)* |
+| `DEV_EXITED` | 20 | Der Ersteller hat seine Start-Tokens (mindestens 0,5 %) schon zu über 90 % verkauft, und der Coin ist jünger als 2 Tage *(Einzelprüfung)* |
 | `SNIPED` | 5 | 1–2 fremde Wallets kauften schon im Startblock mit *(Einzelprüfung)* |
 | `SELLERS` | 10 | Deutlich mehr Verkäufe als Käufe in der letzten Stunde |
 | `NEW` | 10 | Jünger als 2 Stunden |
