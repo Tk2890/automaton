@@ -1,0 +1,7 @@
+{
+  "helius_key": "PUT_YOUR_HELIUS_API_KEY_HERE",
+  "tg_token": "PUT_YOUR_BOT_TOKEN_HERE",
+  "allowed_users": [],
+  "channel": "",
+  "min_age_hours": 6
+}

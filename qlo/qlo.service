@@ -1,0 +1,16 @@
+# Systemd-Dienst fuer Linux / Raspberry Pi. Pfade und Benutzer anpassen.
+# Installieren:  sudo cp qlo.service /etc/systemd/system/ && sudo systemctl enable --now qlo
+[Unit]
+Description=QLO pump.fun graduation scanner
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/automaton/qlo
+ExecStart=/home/pi/automaton/qlo/venv/bin/python qlo.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
