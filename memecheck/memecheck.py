@@ -72,7 +72,7 @@ FLAGS = {
     "SNIPED":     (5,  "1-2 Wallets kauften schon im Startblock mit (Sniper)"),
     "DEV_EXITED": (20, "Der Ersteller hat seine Start-Tokens schon fast komplett verkauft (junger Coin)"),
     "CTO":        (0,  "Community-Takeover: die Community führt den Coin, ein ausgestiegener Ersteller ist hier normal"),
-    "BOT_TX":     (25, "Viel Handel, aber kaum echte Wallet-Käufe: das Volumen machen Bots"),
+    "BOT_TX":     (10, "Volumen-Bots aktiv: viel Handel, aber kaum echte Wallets. Volumen und Käufe sagen wenig aus"),
     "BOT_WALLETS": (25, "Wenige Wallets machen sehr viele Trades: Bot-Farm statt echter Käufer"),
     "FEW_HOLDERS": (15, "Kaum echte Wallets handeln, trotz Volumen"),
     "NO_SOCIALS": (5,  "Keine Socials hinterlegt"),

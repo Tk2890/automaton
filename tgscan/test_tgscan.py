@@ -1,3 +1,4 @@
+import time
 import unittest
 import tgscan as tg
 
@@ -113,6 +114,48 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(lines[2], PUMP)
         self.assertTrue(lines[3].startswith("❌ POLYBEAR | Risiko 45 BUNDLED,DEV_EXITED"))
         self.assertEqual(lines[4], ETCH)
+
+
+class BotTxAndHolderTests(unittest.TestCase):
+    def test_bot_tx_is_only_a_hint(self):
+        t = row(flags=["NEW", "BOT_TX"], risk=20)
+        t["wallets"] = {"traders": 1, "buyers": 1, "sellers": 0, "trades": 1, "tx_1h": 815}
+        self.assertTrue(tg.is_good(t, 30))
+        tr = tg.Tracker()
+        tr.add(PUMP, 1, "A", 1000)
+        txt = tg.report(t, tr.seen[PUMP], "Holder 705")
+        self.assertIn("⚠ Volumen-Bots aktiv: 815 Transaktionen/h, aber nur 1 echte", txt)
+        self.assertIn("Holder 705", txt)
+        self.assertIn("⚠ Volumen-Bots", tg.summary_text([t], tr))
+
+    def test_holder_growth(self):
+        import tempfile, pathlib
+        with tempfile.TemporaryDirectory() as d:
+            path = pathlib.Path(d) / "h.json"
+            log = tg.HolderLog(path)
+            t0 = time.time() - 3600
+            log.record(PUMP, "QKey", 500, t0)
+            self.assertFalse(log.due_alert(PUMP))
+            log.record(PUMP, "QKey", 520, t0 + 900)
+            self.assertFalse(log.due_alert(PUMP))  # +4 %: not enough
+            log.record(PUMP, "QKey", 640, t0 + 1800)
+            self.assertIn("Holder 640 (+140 = +28 % seit", log.text(PUMP))
+            self.assertTrue(log.due_alert(PUMP))
+            self.assertFalse(log.due_alert(PUMP))  # no repeat at the same level
+            log.record(PUMP, "QKey", 700, t0 + 2700)
+            self.assertFalse(log.due_alert(PUMP))  # +9 % over the last alert level
+            again = tg.HolderLog(path)  # survives a restart
+            self.assertEqual(again.growth(PUMP)[:2], (500, 700))
+            self.assertEqual(again.watching(), [PUMP])
+
+    def test_growth_alert_text(self):
+        log = tg.HolderLog()
+        log.record(PUMP, "QKey", 500, time.time() - 1800)
+        log.record(PUMP, "QKey", 700)
+        txt = tg.growth_alert("QKey", PUMP, log, row(flags=["BOT_TX"], risk=10))
+        self.assertIn("📈 QKey: die Holder wachsen", txt)
+        self.assertIn("+200 = +40 %", txt)
+        self.assertIn(PUMP, txt)
 
 
 class HistoryTests(unittest.TestCase):

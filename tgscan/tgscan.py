@@ -99,7 +99,13 @@ def pct(x: float) -> str:
     return f"{x:+.0f}%"
 
 
-def report(t: dict, s: Seen) -> str:
+def bot_hint(t: dict) -> str:
+    w = t.get("wallets") or {}
+    return (f"⚠ Volumen-Bots aktiv: {w.get('tx_1h', '?')} Transaktionen/h, aber nur {w.get('traders', 0)} echte "
+            f"Wallets in der Stichprobe. Volumen und Käufe sagen wenig, achte auf die Holder.")
+
+
+def report(t: dict, s: Seen, holders_text: str = "") -> str:
     groups = ", ".join(list(s.chats.values())[:5]) + (" …" if len(s.chats) > 5 else "")
     lines = [
         f"🔎 {t['symbol']} – in {len(s.chats)} Gruppen, {s.mentions} Erwähnungen"
@@ -113,8 +119,12 @@ def report(t: dict, s: Seen) -> str:
     w = t.get("wallets")
     if w:
         lines.append(f"Wallets (Stichprobe): {w['traders']} ({w['buyers']} Käufer / {w['sellers']} Verkäufer)")
-    if "top10_pct" in t:
-        lines.append(f"Holder: {t.get('holders', '?')} | Top 10 (ohne Pool): {t['top10_pct']} %")
+    if holders_text or "top10_pct" in t:
+        h = holders_text or f"Holder {t.get('holders', '?')}"
+        top = f" | Top 10 (ohne Pool): {t['top10_pct']} %" if "top10_pct" in t else ""
+        lines.append(h + top)
+    if "BOT_TX" in t["flags"]:
+        lines.append(bot_hint(t))
     if "dev_pct" in t:
         lines.append(f"Ersteller hält {t['dev_pct']} % (Start: {t.get('dev_initial_pct', '?')} %)")
     lines.append(f"Risiko {mc.verdict(t['risk'])} {t['risk']}/100: {', '.join(t['flags']) or 'keine Flags'}")
@@ -122,6 +132,69 @@ def report(t: dict, s: Seen) -> str:
     lines.append(t["url"])
     lines.append("Kein Finanzrat. Holder auf quantumorb.app prüfen.")
     return "\n".join(lines)
+
+
+class HolderLog:
+    """Holder counts over time per mint, kept in a small JSON file between runs."""
+
+    def __init__(self, path: Path | None = None, keep_h: float = 48):
+        self.path = path
+        self.keep = keep_h * 3600
+        self.data: dict[str, dict] = {}
+        if path and path.exists():
+            try:
+                self.data = json.loads(path.read_text())
+            except ValueError:
+                self.data = {}
+
+    def record(self, mint: str, symbol: str, count: int, ts: float | None = None) -> None:
+        ts = ts or time.time()
+        e = self.data.setdefault(mint, {"symbol": symbol, "points": [], "alerted": 0})
+        e["symbol"] = symbol
+        e["points"].append([ts, int(count)])
+        e["points"] = e["points"][-50:]
+        self.data = {m: e for m, e in self.data.items() if ts - e["points"][-1][0] <= self.keep}
+        self.save()
+
+    def save(self) -> None:
+        if self.path:
+            self.path.write_text(json.dumps(self.data))
+
+    def growth(self, mint: str) -> tuple[int, int, float] | None:
+        """(first count, last count, hours between) or None with fewer than 2 points."""
+        pts = (self.data.get(mint) or {}).get("points") or []
+        if len(pts) < 2:
+            return None
+        return pts[0][1], pts[-1][1], (pts[-1][0] - pts[0][0]) / 3600
+
+    def text(self, mint: str) -> str:
+        g = self.growth(mint)
+        pts = (self.data.get(mint) or {}).get("points") or []
+        if not pts:
+            return ""
+        if not g or g[2] < 0.05:
+            return f"Holder {pts[-1][1]}"
+        first, last, h = g
+        rate = (last - first) / first * 100 if first else 0
+        return (f"Holder {last} ({last - first:+d} = {rate:+.0f} % seit "
+                f"{time.strftime('%H:%M', time.localtime(pts[0][0]))})")
+
+    def due_alert(self, mint: str, min_gain: int = 30, min_pct: float = 20) -> bool:
+        """True when holders grew by min_pct % (and min_gain) since the last alert level."""
+        e = self.data.get(mint)
+        g = self.growth(mint)
+        if not e or not g:
+            return False
+        base = e.get("alerted") or g[0]
+        if g[1] - base >= min_gain and base and (g[1] - base) / base * 100 >= min_pct:
+            e["alerted"] = g[1]
+            self.save()
+            return True
+        return False
+
+    def watching(self, max_age_h: float = 12) -> list[str]:
+        now = time.time()
+        return [m for m, e in self.data.items() if now - e["points"][0][0] <= max_age_h * 3600]
 
 
 class Checker:
@@ -140,15 +213,24 @@ class Checker:
 
     def deep(self, mint: str) -> dict | None:
         rows = mc.analyze([mint], set(mc.boosted_mints()), self.chain, self.wallets, cto=mc.cto_mints())
-        return rows[0] if rows else None
+        if not rows:
+            return None
+        t = rows[0]
+        if "holders" not in t:
+            g = mc.gecko_holders(mint)
+            if g:
+                t["holders"] = g["count"]
+        return t
 
 
 def is_good(t: dict, max_risk: int) -> bool:
-    bad = {"RUG", "DUMPING", "WASH", "BOTSPAM", "MINT_AUTH", "FREEZE", "BUNDLED", "BOT_WALLETS", "BOT_TX"}
+    # BOT_TX (volume bots) is only a hint: often paid marketing, judged by holder growth instead
+    bad = {"RUG", "DUMPING", "WASH", "BOTSPAM", "MINT_AUTH", "FREEZE", "BUNDLED", "BOT_WALLETS"}
     return t["risk"] < max_risk and not bad & set(t["flags"])
 
 
-def summary_text(results: list[dict], tracker: Tracker, max_risk: int = 30) -> str:
+def summary_text(results: list[dict], tracker: Tracker, max_risk: int = 30,
+                 holders: "HolderLog | None" = None) -> str:
     """Compact, copy-friendly summary of the deep-checked coins (one block per coin)."""
     lines = [f"tgscan {time.strftime('%d.%m. %H:%M')} – {len(results)} Coins genau geprüft"]
     for r in sorted(results, key=lambda r: r["risk"]):
@@ -165,8 +247,13 @@ def summary_text(results: list[dict], tracker: Tracker, max_risk: int = 30) -> s
         ]
         if w:
             parts.append(f"Wallets {w['traders']} ({w['buyers']}K/{w['sellers']}V)")
+        ht = holders.text(r["mint"]) if holders else ""
+        if ht or "holders" in r:
+            parts.append(ht or f"Holder {r['holders']}")
         if "top10_pct" in r:
-            parts.append(f"Holder {r.get('holders', '?')} Top10 {r['top10_pct']}%")
+            parts.append(f"Top10 {r['top10_pct']}%")
+        if "BOT_TX" in r["flags"]:
+            parts.append("⚠ Volumen-Bots")
         if "dev_pct" in r:
             parts.append(f"Dev {r['dev_pct']}% (Start {r.get('dev_initial_pct', '?')}%)")
         if s:
@@ -186,6 +273,16 @@ def copy_to_clipboard(text: str) -> bool:
         return True
     except Exception:
         return False
+
+
+def growth_alert(symbol: str, mint: str, holders: HolderLog, t: dict | None) -> str:
+    lines = [f"📈 {symbol}: die Holder wachsen", holders.text(mint)]
+    if t:
+        lines.append(f"MCap {mc.money(t['mcap'])}$ | Liq {mc.money(t['liq'])}$ | 1h {pct(t['ch1h'])} | "
+                     f"6h {pct(t['ch6h'])}")
+        lines.append(f"Risiko {mc.verdict(t['risk'])} {t['risk']}/100: {', '.join(t['flags']) or 'keine Flags'}")
+    lines += [mint, "Kein Finanzrat."]
+    return "\n".join(lines)
 
 
 # ------------------------------------------------------------------ telegram
@@ -292,6 +389,7 @@ async def run(a, cfg: dict) -> None:
 
     tracker = Tracker(window_h=a.window, min_groups=a.min_groups)
     checker = Checker(deep=not a.fast)
+    holders = HolderLog(HERE / "holders.json")
     client = make_client(cfg)
     print("Verbinde mit Telegram …", flush=True)
     await client.start()  # asks for phone number and login code on first run, in this terminal
@@ -307,7 +405,9 @@ async def run(a, cfg: dict) -> None:
         t = await loop.run_in_executor(None, checker.deep, mint)
         if not t or mc.established(t):
             return None
-        text = report(t, s)
+        if t.get("holders"):
+            holders.record(mint, t["symbol"], t["holders"])
+        text = report(t, s, holders.text(mint))
         print("\n" + text, flush=True)
         if is_good(t, a.max_risk) and not a.no_send:
             await client.send_message("me", prefix + text, link_preview=False)
@@ -325,7 +425,7 @@ async def run(a, cfg: dict) -> None:
         results.append(await deep_and_send(t["mint"], s, "📜 Aus dem Verlauf\n"))
     results = [r for r in results if r]
     if results:
-        text = summary_text(results, tracker, a.max_risk)
+        text = summary_text(results, tracker, a.max_risk, holders)
         print("\n" + text, flush=True)
         out = HERE / "ergebnis.txt"
         out.write_text(text + "\n", encoding="utf-8")
@@ -340,6 +440,25 @@ async def run(a, cfg: dict) -> None:
         await client.disconnect()
         return
 
+    async def watch_holders():
+        """Every few minutes: do the holders of recently found coins keep growing?"""
+        while True:
+            await asyncio.sleep(a.recheck * 60)
+            for mint in holders.watching():
+                g = await loop.run_in_executor(None, mc.gecko_holders, mint)
+                if not g:
+                    continue
+                sym = holders.data[mint]["symbol"]
+                holders.record(mint, sym, g["count"])
+                if holders.due_alert(mint):
+                    rows = await loop.run_in_executor(None, checker.market, [mint])
+                    text = growth_alert(sym, mint, holders, rows[0] if rows else None)
+                    print("\n" + text, flush=True)
+                    if not a.no_send:
+                        await client.send_message("me", text, link_preview=False)
+
+    asyncio.create_task(watch_holders())
+    print(f"Holder-Wachstum der gefundenen Coins wird alle {a.recheck:g} Minuten geprüft.", flush=True)
     print(f"\nLive: warte auf Adressen, die in {a.min_groups}+ Gruppen auftauchen (Strg+C zum Beenden) …", flush=True)
 
     @client.on(events.NewMessage(incoming=True))
@@ -368,6 +487,8 @@ def main(argv=None) -> None:
     p.add_argument("--deep", type=int, default=10, help="so viele Verlaufs-Treffer genau prüfen (Standard 10)")
     p.add_argument("--once", action="store_true", help="nur Verlauf auswerten, nicht live weiterlaufen")
     p.add_argument("--fast", action="store_true", help="ohne Start- und Wallet-Check (schneller)")
+    p.add_argument("--recheck", type=float, default=15,
+                   help="live: Holder der gefundenen Coins alle N Minuten neu zählen (Standard 15)")
     p.add_argument("--no-send", action="store_true", help="nichts an „Gespeicherte Nachrichten“ schicken")
     a = p.parse_args(argv)
     # Telethon logs flood waits ("Sleeping for 30s ...") as warnings: show them so a pause is visible

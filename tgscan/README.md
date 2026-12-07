@@ -92,6 +92,15 @@ python tgscan.py --fast           # ohne Start- und Wallet-Check (schneller)
    schickt dir eine Meldung, wenn das Risiko unter 30 liegt und keine harten Warnsignale da sind
    (Rug, Bündel-Start, Bot-Handel, Mint-Recht usw.).
 
+3. **Holder-Wachstum:** Im Live-Modus zählt tgscan alle 15 Minuten (`--recheck N`) die Holder der
+   gefundenen Coins neu. Wachsen sie um mindestens 20 % (und 30 Holder), bekommst du eine Meldung
+   „📈 … die Holder wachsen“. Die Zahlen bleiben in `holders.json` gespeichert, deshalb zeigt auch der
+   nächste Lauf, wie sich die Holder seit dem letzten Mal entwickelt haben.
+
+**Volumen-Bots (`BOT_TX`):** Viele Teams lassen Volumen-Bots laufen, damit ihr Coin in den Trends auftaucht.
+tgscan sortiert solche Coins nicht aus, sondern meldet sie mit dem Hinweis „⚠ Volumen-Bots aktiv“. Volumen
+und Käufe sind dann wenig aussagekräftig. Ob echte Käufer kommen, siehst du am Holder-Wachstum.
+
 Auf dem Handy läuft das nur, solange Termux offen ist. Damit Android es nicht beendet: in Termux
 `termux-wake-lock` eingeben.
 

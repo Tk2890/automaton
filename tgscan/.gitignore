@@ -2,3 +2,5 @@ config.json
 *.session
 *.session-journal
 __pycache__/
+holders.json
+ergebnis.txt
