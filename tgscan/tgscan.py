@@ -527,6 +527,11 @@ def main(argv=None) -> None:
         asyncio.run(run(a, load_config()))
     except KeyboardInterrupt:
         pass
+    except Exception as e:
+        if "database is locked" in str(e):
+            sys.exit("tgscan läuft schon (in einer anderen Termux-Sitzung oder im Hintergrund).\n"
+                     "Beende es dort mit Strg+C oder hier mit:  pkill -f tgscan.py  und starte dann neu.")
+        raise
 
 
 if __name__ == "__main__":
