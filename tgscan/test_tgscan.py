@@ -1,0 +1,102 @@
+import unittest
+import tgscan as tg
+
+PUMP = "CFNunHXyEyAMn5VBHfgh4iUuePCdeuCc2rTG8Ppopump"
+ETCH = "CiYjMv6g6QvsAExDtdpcHPraCcZPRNu28Fad4ekEETCH"
+
+
+def row(mint=PUMP, flags=(), risk=0):
+    return {"mint": mint, "symbol": "POLYBEAR", "age_h": 15.2, "mcap": 72000, "liq": 24000,
+            "ch1h": 23, "ch6h": 179, "ch24": 20, "buys1h": 49, "sells1h": 38, "vol1h": 3000,
+            "flags": list(flags), "risk": risk, "url": "https://dexscreener.com/solana/x"}
+
+
+class ExtractTests(unittest.TestCase):
+    def test_plain_and_links(self):
+        text = (f"🚀 new gem {PUMP} aped!\nhttps://dexscreener.com/solana/{ETCH}\n"
+                f"https://pump.fun/coin/{PUMP}")
+        self.assertEqual(tg.extract_mints(text), [PUMP, ETCH])
+
+    def test_ignores_noise_and_stables(self):
+        text = ("So11111111111111111111111111111111111111112 "
+                "0x1234567890abcdef1234567890abcdef12345678 "
+                "hello lllllllllllllllllllllllllllllllllll "  # 'l' is not base58
+                "1111111111111111111111111111111111111111111111111")  # too long
+        self.assertEqual(tg.extract_mints(text), [])
+
+    def test_b58_len(self):
+        self.assertEqual(tg.b58_len(PUMP), 32)
+        self.assertEqual(tg.b58_len("0OIl"), -1)
+
+
+class TrackerTests(unittest.TestCase):
+    def test_reports_once_at_threshold(self):
+        tr = tg.Tracker(window_h=6, min_groups=2)
+        self.assertFalse(tr.add(PUMP, 1, "Alpha", 1000, 11))
+        self.assertFalse(tr.add(PUMP, 1, "Alpha", 1010, 12))  # same group again
+        self.assertTrue(tr.add(PUMP, 2, "Beta", 1020, 11))
+        self.assertFalse(tr.add(PUMP, 3, "Gamma", 1030, 13))  # already reported
+        s = tr.seen[PUMP]
+        self.assertEqual((len(s.chats), len(s.senders), s.mentions), (3, 3, 4))
+        self.assertEqual(s.first_chat, "Alpha")
+
+    def test_window_resets(self):
+        tr = tg.Tracker(window_h=1, min_groups=2)
+        tr.add(PUMP, 1, "Alpha", 0)
+        self.assertFalse(tr.add(PUMP, 2, "Beta", 7200))  # 2h later: old mention expired
+
+    def test_history_out_of_order(self):
+        tr = tg.Tracker(window_h=6, min_groups=2)
+        tr.add(PUMP, 1, "Alpha", 5000)
+        tr.add(PUMP, 2, "Beta", 1000)  # history is read newest first
+        self.assertEqual(tr.seen[PUMP].first_ts, 1000)
+
+    def test_ranking(self):
+        tr = tg.Tracker(window_h=6, min_groups=2)
+        tr.add(ETCH, 1, "A", 100)
+        for c in (1, 2, 3):
+            tr.add(PUMP, c, str(c), 100)
+        self.assertEqual([m for m, _ in tr.ranking(now=200)], [PUMP, ETCH])
+        self.assertEqual(tr.ranking(now=100 + 7 * 3600), [])
+
+
+class ReportTests(unittest.TestCase):
+    def test_is_good(self):
+        self.assertTrue(tg.is_good(row(flags=["LATE"], risk=15), 30))
+        self.assertFalse(tg.is_good(row(flags=["BUNDLED"], risk=25), 30))
+        self.assertFalse(tg.is_good(row(risk=30), 30))
+
+    def test_report_text(self):
+        tr = tg.Tracker()
+        tr.add(PUMP, 1, "Alpha Calls", 1000, 7)
+        tr.add(PUMP, 2, "Degen Club", 1100, 8)
+        txt = tg.report(row(), tr.seen[PUMP])
+        self.assertIn("POLYBEAR – in 2 Gruppen, 2 Erwähnungen von 2 Leuten", txt)
+        self.assertIn("Alpha Calls, Degen Club", txt)
+        self.assertIn(PUMP, txt)
+        self.assertIn("Kein Finanzrat", txt)
+
+    def test_group_filter(self):
+        cfg = {"only_groups": ["calls"], "ignore_groups": ["spam"]}
+        self.assertTrue(tg.chat_allowed("Alpha CALLS", cfg))
+        self.assertFalse(tg.chat_allowed("Spam Calls", cfg))
+        self.assertFalse(tg.chat_allowed("Chat", cfg))
+        self.assertTrue(tg.chat_allowed("anything", {}))
+
+    def test_print_ranking_picks_good(self):
+        class FakeChecker:
+            def market(self, mints):
+                return [row(PUMP), row(ETCH, flags=["RUG"], risk=60)]
+        import time
+        tr = tg.Tracker(min_groups=2)
+        for c in (1, 2):
+            tr.add(PUMP, c, str(c), time.time())
+            tr.add(ETCH, c, str(c), time.time())
+        import io, contextlib
+        with contextlib.redirect_stdout(io.StringIO()):
+            good = tg.print_ranking(tr, FakeChecker(), top=10, max_risk=30)
+        self.assertEqual([t["mint"] for t, _ in good], [PUMP])
+
+
+if __name__ == "__main__":
+    unittest.main()
