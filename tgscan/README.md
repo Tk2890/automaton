@@ -97,6 +97,11 @@ python tgscan.py --fast           # ohne Start- und Wallet-Check (schneller)
    „📈 … die Holder wachsen“. Die Zahlen bleiben in `holders.json` gespeichert, deshalb zeigt auch der
    nächste Lauf, wie sich die Holder seit dem letzten Mal entwickelt haben.
 
+**Cluster-Check:** Hat ein Coin alle anderen Prüfungen bestanden, prüft tgscan zusätzlich, ob mehrere
+Top-Holder von derselben Geldquelle stammen, so wie es eine Bubblemap zeigt. Das dauert etwa 1–2 Minuten
+pro Coin. Halten verbundene Wallets zusammen über 10 %, fällt der Coin durch (`CLUSTER`). Mit
+`--no-clusters` lässt du den Check weg.
+
 **Volumen-Bots (`BOT_TX`):** Viele Teams lassen Volumen-Bots laufen, damit ihr Coin in den Trends auftaucht.
 tgscan sortiert solche Coins nicht aus, sondern meldet sie mit dem Hinweis „⚠ Volumen-Bots aktiv“. Volumen
 und Käufe sind dann wenig aussagekräftig. Ob echte Käufer kommen, siehst du am Holder-Wachstum.

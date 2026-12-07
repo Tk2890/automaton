@@ -158,6 +158,30 @@ class BotTxAndHolderTests(unittest.TestCase):
         self.assertIn(PUMP, txt)
 
 
+class ClusterTextTests(unittest.TestCase):
+    def test_cluster_lines(self):
+        t = row(flags=["CLUSTER"], risk=25)
+        t.update(clusters=[{"wallets": 5, "pct": 11.6}, {"wallets": 2, "pct": 5.1}], cluster_checked=24)
+        tr = tg.Tracker()
+        tr.add(PUMP, 1, "A", 1000)
+        self.assertIn("Cluster (gleiche Geldquelle): 5 Wallets = 11.6 %, 2 Wallets = 5.1 %",
+                      tg.report(t, tr.seen[PUMP]))
+        self.assertIn("Cluster 11.6%+5.1%", tg.summary_text([t], tr))
+        self.assertEqual(tg.cluster_text(row()), "")
+        t.update(clusters=[])
+        self.assertEqual(tg.cluster_text(t), "Cluster: keine (Top 24 Holder geprüft)")
+
+    def test_checker_clusters_updates_risk(self):
+        class FakeChain:
+            def cluster_check(self, t):
+                return ["CLUSTER"], {"clusters": [{"wallets": 5, "pct": 11.6}], "cluster_checked": 24}
+        c = tg.Checker.__new__(tg.Checker)
+        c.chain = FakeChain()
+        t = c.clusters(row(flags=["NEW"], risk=10))
+        self.assertEqual((t["flags"], t["risk"]), (["NEW", "CLUSTER"], 35))
+        self.assertFalse(tg.is_good(t, 30))
+
+
 class HistoryTests(unittest.TestCase):
     def test_scan_history_skips_quiet_and_private(self):
         import asyncio, datetime, io, contextlib, time

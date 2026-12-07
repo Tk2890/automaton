@@ -88,6 +88,15 @@ keinen Account. Bei der Einzelprüfung (`python memecheck.py <TOKEN-ADRESSE>`) p
   von GeckoTerminal und rechnet den Anteil des Pools heraus (geschätzt aus der Liquidität). Bei Coins
   auf der Bonding-Curve geht das nicht, weil die Curve selbst einer der Top-Holder ist.
 
+- **Cluster (wie eine Bubblemap):** Für die 25 größten Holder schaut memecheck nach, wer ihnen ihr
+  erstes SOL geschickt hat. Hängen mehrere an derselben Quelle, direkt oder über eine Zwischen-Wallet
+  mit nur wenigen Transaktionen, gehören sie wahrscheinlich derselben Person oder demselben Team. Halten
+  sie zusammen über 10 %, gibt es `CLUSTER`. Eine Börse als gemeinsame Quelle zählt nur, wenn die Wallets
+  innerhalb von 30 Minuten finanziert wurden, sonst wären alle Binance-Kunden ein Cluster. Das dauert
+  etwa 1–2 Minuten. Mit `--no-clusters` lässt du es weg. Die vollständige Liste der Holder gibt es
+  kostenlos nur für Coins auf dem neueren Token-Programm (alle neuen Pump.fun-Coins). Bei älteren Coins
+  kann die Abfrage abgelehnt werden, dann steht „Cluster-Check: nicht möglich“ da.
+
 Eine Einzelprüfung dauert etwa 30 Sekunden, weil der öffentliche Zugang langsam abgefragt werden muss.
 Beim Scan zählt `--wallets` die Wallets auch für alle Tokens (25er-Stichprobe). Das dauert mehrere
 Minuten.
@@ -117,6 +126,7 @@ Mit `--no-chain` lässt du Rechte und Holder aus, mit `--no-wallets` die Wallet-
 | `BOT_TX` | 10 | Über 300 Transaktionen pro Stunde, aber in der Stichprobe kaum echte Wallet-Käufe oder -Verkäufe: Volumen-Bots sind aktiv. Das ist oft bezahltes Marketing für die Trends und nicht automatisch Betrug, aber Volumen und Käufe/Verkäufe sagen dann wenig über echtes Interesse aus. Achte stattdessen darauf, ob die Holder mehr werden *(Einzelprüfung)* |
 | `FEW_HOLDERS` | 15 | Über 20 K $ Volumen, aber weniger als 15 Wallets *(nur mit Helius oder Bitquery)* |
 | `BORROWED_X` | 10 | Profil verlinkt den Tweet eines fremden Accounts statt eines eigenen (`--new`) |
+| `CLUSTER` | 25 | Mehrere Top-Holder wurden von derselben Quelle mit SOL versorgt und halten zusammen über 10 %: ein verstecktes Paket, das auf einmal verkauft werden kann *(Einzelprüfung)* |
 | `BUNDLED` | 25 | Beim Start kauften 3+ fremde Wallets im selben Block: gebündelter Start *(Einzelprüfung)* |
 | `DEV_HOLDS` | 20 | Der Ersteller hält noch über 5 % aller Tokens *(Einzelprüfung)* |
 | `DEV_EXITED` | 20 | Der Ersteller hat seine Start-Tokens (mindestens 0,5 %) schon zu über 90 % verkauft, und der Coin ist jünger als 2 Tage. Entfällt bei Community-Takeovers *(Einzelprüfung)* |

@@ -72,6 +72,7 @@ FLAGS = {
     "SNIPED":     (5,  "1-2 Wallets kauften schon im Startblock mit (Sniper)"),
     "DEV_EXITED": (20, "Der Ersteller hat seine Start-Tokens schon fast komplett verkauft (junger Coin)"),
     "CTO":        (0,  "Community-Takeover: die Community führt den Coin, ein ausgestiegener Ersteller ist hier normal"),
+    "CLUSTER":    (25, "Mehrere Top-Holder wurden von derselben Quelle finanziert und halten zusammen über 10 %"),
     "BOT_TX":     (10, "Volumen-Bots aktiv: viel Handel, aber kaum echte Wallets. Volumen und Käufe sagen wenig aus"),
     "BOT_WALLETS": (25, "Wenige Wallets machen sehr viele Trades: Bot-Farm statt echter Käufer"),
     "FEW_HOLDERS": (15, "Kaum echte Wallets handeln, trotz Volumen"),
@@ -269,8 +270,9 @@ def gecko_holders(mint: str) -> dict | None:
 
 
 class Chain:
-    def __init__(self, url: str = PUBLIC_RPC):
+    def __init__(self, url: str = PUBLIC_RPC, clusters: bool = False):
         self.url = url
+        self.clusters = clusters  # bubblemap-style funding check: about a minute per token
 
     def rpc(self, method, params):
         body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
@@ -288,7 +290,17 @@ class Chain:
             info.update(i)
         except Exception as e:
             info["launch_error"] = str(e)[:60]
+        if getattr(self, "clusters", False):
+            f, i = self.cluster_check(t)
+            flags += f
+            info.update(i)
         return flags, info
+
+    def cluster_check(self, t: dict) -> tuple[list[str], dict]:
+        try:
+            return Clusters(self).check(t["mint"])
+        except Exception as e:
+            return [], {"cluster_error": str(e)[:60]}
 
     def _rights_and_holders(self, t: dict) -> tuple[list[str], dict]:
         """Rights and holder concentration. Pool accounts are excluded."""
@@ -414,6 +426,178 @@ class Chain:
             if (age_h < 48 and info["dev_initial_pct"] >= 0.5
                     and info["dev_pct"] <= info["dev_initial_pct"] * 0.1):
                 flags.append("DEV_EXITED")
+        return flags, info
+
+
+# ------------------------------------------------------------------ holder clusters (bubblemap-style)
+
+SYSTEM_PROGRAM = "11111111111111111111111111111111"
+TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+TOKEN_2022 = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+
+
+class Clusters:
+    """Which top holders were funded by the same source? (like a bubblemap, free RPC only)
+
+    For each of the largest wallets: who sent it its first SOL? Wallets whose funding goes back to
+    the same small wallet (directly or through one hop) belong together. A busy funder (exchange,
+    service) only links wallets that were funded within `batch_min` minutes of each other.
+    """
+
+    PAGE = 1000        # holders: up to 1000 transactions still counts as a fresh-ish wallet
+    FUNDER_PAGE = 100  # funders with 100+ transactions are treated as services/exchanges
+
+    def __init__(self, chain: "Chain", top: int = 25, batch_min: float = 30):
+        self.chain, self.top, self.batch = chain, top, batch_min * 60
+
+    def rpc(self, method, params, tries=5):
+        for i in range(tries):
+            try:
+                time.sleep(0.12)
+                return self.chain.rpc(method, params)
+            except Exception as e:
+                if ("429" in str(e) or "Too many" in str(e)) and i < tries - 1:
+                    time.sleep(2 * (i + 1))
+                    continue
+                raise
+
+    def holders(self, mint: str) -> tuple[list[tuple[str, float]], float]:
+        """Wallet owners (no pools/curves) with their amount, largest first, and the supply."""
+        acc = self.rpc("getAccountInfo", [mint, {"encoding": "jsonParsed"}])["value"]
+        prog = acc["owner"]
+        info = acc["data"]["parsed"]["info"]
+        supply = num(info["supply"]) / 10 ** int(info.get("decimals", 0) or 0)
+        flt = [{"memcmp": {"offset": 0, "bytes": mint}}]
+        if prog == TOKEN_PROGRAM:
+            flt.insert(0, {"dataSize": 165})
+        res = self.rpc("getProgramAccounts", [prog, {"encoding": "jsonParsed", "filters": flt}])
+        by: dict[str, float] = {}
+        for a in res:
+            i = a["account"]["data"]["parsed"]["info"]
+            by[i["owner"]] = by.get(i["owner"], 0) + num(i["tokenAmount"].get("uiAmount"))
+        top = sorted(by.items(), key=lambda x: -x[1])[:self.top + 5]
+        owners = self.rpc("getMultipleAccounts", [[w for w, _ in top],
+                                                  {"encoding": "base64", "dataSlice": {"offset": 0, "length": 0}}])
+        # pools and bonding curves are owned by programs, people's wallets by the system program
+        wallets = [(w, amt) for (w, amt), o in zip(top, owners["value"])
+                   if amt > 0 and (o is None or o.get("owner") == SYSTEM_PROGRAM)]
+        return wallets[:self.top], supply
+
+    def rpc_batch(self, method: str, params: list, size: int = 10, tries: int = 6) -> list:
+        """Many calls of one method in JSON-RPC batches; rate-limited ones are retried."""
+        out: list = [None] * len(params)
+        todo = list(range(len(params)))
+        for attempt in range(tries):
+            failed = []
+            for i in range(0, len(todo), size):
+                chunk = todo[i:i + size]
+                body = json.dumps([{"jsonrpc": "2.0", "id": k, "method": method, "params": params[k]}
+                                   for k in chunk]).encode()
+                try:
+                    res = get_json(self.chain.url, data=body)
+                except Exception:
+                    failed += chunk
+                    continue
+                res = res if isinstance(res, list) else []
+                got = set()
+                for r in res:
+                    k = r.get("id")
+                    if k in chunk and "result" in r:
+                        out[k] = r["result"]
+                        got.add(k)
+                failed += [k for k in chunk if k not in got]
+            if not failed:
+                break
+            todo = failed
+            time.sleep(1.5 * (attempt + 1))
+        return out
+
+    @staticmethod
+    def funder_of(addr: str, tx: dict | None) -> str | None:
+        """Who sent `addr` SOL in this (its first) transaction."""
+        if not tx:
+            return None
+        ins = list(tx["transaction"]["message"]["instructions"])
+        for inner in (tx.get("meta") or {}).get("innerInstructions") or []:
+            ins += inner.get("instructions") or []
+        for x in ins:
+            p = x.get("parsed")
+            if not isinstance(p, dict):
+                continue
+            i = p.get("info") or {}
+            if p.get("type") in ("transfer", "transferWithSeed", "createAccount", "createAccountWithSeed") \
+                    and addr in (i.get("destination"), i.get("newAccount")):
+                return i.get("source")
+        keys = tx["transaction"]["message"]["accountKeys"]
+        payer = keys[0]["pubkey"] if isinstance(keys[0], dict) else keys[0]
+        return payer if payer != addr else None
+
+    def fundings(self, addrs: list[str], page: int) -> dict[str, tuple[str | None, bool, float]]:
+        """addr -> (first funder, busy/old, time of first transaction), all in batches."""
+        sigs = self.rpc_batch("getSignaturesForAddress", [[a, {"limit": page}] for a in addrs])
+        out, fresh = {}, []
+        for a, ss in zip(addrs, sigs):
+            if ss is None:
+                continue  # could not be read
+            if len(ss) >= page or not ss:
+                out[a] = (None, bool(ss), 0.0)
+            else:
+                fresh.append((a, ss[-1]))
+        txs = self.rpc_batch("getTransaction", [[f["signature"], {"encoding": "jsonParsed",
+                                                               "maxSupportedTransactionVersion": 1}]
+                                             for _, f in fresh])
+        for (a, first), tx in zip(fresh, txs):
+            out[a] = (self.funder_of(a, tx), False, float(first.get("blockTime") or 0))
+        return out
+
+    def check(self, mint: str) -> tuple[list[str], dict]:
+        wallets, supply = self.holders(mint)
+        amount = dict(wallets)
+        first = self.fundings([w for w, _ in wallets], self.PAGE)
+        funded = {w: (f, ts) for w, (f, busy, ts) in first.items() if not busy}
+        funders = sorted({f for f, _ in funded.values() if f})
+        # hop wallets used to hide a cluster have a handful of transactions
+        second = self.fundings(funders, self.FUNDER_PAGE)
+        busy_funder = {f: second.get(f, (None, True, 0))[1] for f in funders}
+        hop = {f: (None if busy_funder[f] else second.get(f, (None,))[0]) for f in funders}
+
+        parent: dict[str, str] = {}
+
+        def find(x):
+            parent.setdefault(x, x)
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        def union(a, b):
+            parent[find(a)] = find(b)
+
+        by_busy: dict[str, list[tuple[float, str]]] = {}
+        for w, (f, ts) in funded.items():
+            find(w)
+            if not f:
+                continue
+            if busy_funder.get(f):
+                by_busy.setdefault(f, []).append((ts, w))
+                continue
+            union(w, f)
+            if hop.get(f):
+                union(f, hop[f])
+        for f, items in by_busy.items():  # exchange/service: only wallets funded in one batch
+            items.sort()
+            for (t1, w1), (t2, w2) in zip(items, items[1:]):
+                if t1 and t2 and t2 - t1 <= self.batch:
+                    union(w1, w2)
+
+        groups: dict[str, list[str]] = {}
+        for w in funded:
+            groups.setdefault(find(w), []).append(w)
+        clusters = sorted(({"wallets": len(ws), "pct": round(sum(amount[w] for w in ws) / supply * 100, 1)}
+                           for ws in groups.values() if len(ws) >= 2), key=lambda c: -c["pct"])
+        info = {"clusters": clusters, "cluster_checked": len(funded),
+                "cluster_pct": clusters[0]["pct"] if clusters else 0.0}
+        flags = ["CLUSTER"] if info["cluster_pct"] >= 10 else []
         return flags, info
 
 
@@ -742,6 +926,15 @@ def print_detail(t: dict) -> None:
             print("       Ersteller ist ausgestiegen, aber der Coin ist ein Community-Takeover: kein DEV_EXITED.")
     elif "launch_error" in t:
         print(f"Start-Check: nicht möglich ({t['launch_error']})")
+    if "clusters" in t:
+        cl = t["clusters"]
+        if cl:
+            parts = ", ".join(f"{c['wallets']} Wallets = {c['pct']} %" for c in cl[:3])
+            print(f"Cluster (gleiche Geldquelle, Top {t['cluster_checked']} geprüft): {parts}")
+        else:
+            print(f"Cluster: keine gefunden (Top {t['cluster_checked']} Holder geprüft)")
+    elif "cluster_error" in t:
+        print(f"Cluster-Check: nicht möglich ({t['cluster_error']})")
     if "top10_error" in t:
         print(f"Top-10-Holder: nicht verfügbar ({t['top10_error']}). Prüfe die Holder auf quantumorb.app.")
     if "chain_error" in t:
@@ -935,6 +1128,8 @@ def main(argv=None) -> None:
     ap.add_argument("--watch", type=float, metavar="MIN", help="Scan alle MIN Minuten wiederholen")
     ap.add_argument("--json", action="store_true", help="JSON ausgeben")
     ap.add_argument("--no-chain", action="store_true", help="Holder-Check auslassen")
+    ap.add_argument("--no-clusters", action="store_true",
+                    help="Cluster-Check (gleiche Geldquelle der Top-Holder, ca. 1-2 Min.) auslassen")
     ap.add_argument("--no-bitquery", action="store_true", help="Wallet-Zählung über Bitquery auslassen")
     ap.add_argument("--wallets", action="store_true",
                     help="echte Wallets auch beim Scan über Helius zählen (kostet Helius-Credits)")
@@ -953,7 +1148,7 @@ def main(argv=None) -> None:
         sys.exit(f"Keine gültige Solana-Adresse: {bad[0]}")
     key = helius_key()
     url = rpc_url(key)
-    chain = None if a.no_chain else Chain(url)
+    chain = None if a.no_chain else Chain(url, clusters=not a.no_clusters)
     # Wallet counting: Bitquery if a token is set, else Helius (always for single
     # tokens, for scans only with --wallets because it costs credits per token).
     bq = None if (a.no_bitquery or a.no_wallets) else bitquery_client()

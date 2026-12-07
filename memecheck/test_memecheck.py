@@ -1,5 +1,6 @@
 """Offline tests, no network. Run: python -m unittest test_memecheck"""
 
+import json
 import unittest
 
 import memecheck as mc
@@ -399,6 +400,59 @@ class BotTxTests(unittest.TestCase):
         self.assertEqual(mc.wallet_flags(t), [])
         t["wallets"].update(traders=2, trades=2, tx_1h=40)  # quiet token: small sample is normal
         self.assertEqual(mc.wallet_flags(t), [])
+
+
+class ClusterTests(unittest.TestCase):
+    """Wallets A1-A3 funded via hop wallet H (itself funded by boss B), C1/C2 by an exchange
+    in one batch, D1 by the same exchange a day later, E1 on its own."""
+
+    def make(self):
+        funders = {"A1": "H", "A2": "H", "A3": "B", "C1": "EX", "C2": "EX", "D1": "EX", "E1": "Z", "H": "B"}
+        times = {"C1": 1000, "C2": 1600, "D1": 90000}
+        busy = {"EX", "OLD"}
+        amounts = {"A1": 60, "A2": 40, "A3": 20, "C1": 30, "C2": 30, "D1": 50, "E1": 70, "OLD": 90}
+
+        class Fake(mc.Clusters):
+            def holders(self, mint):
+                return sorted(amounts.items(), key=lambda x: -x[1]), 1000.0
+
+            def fundings(self, addrs, page):
+                return {a: (None, True, 0.0) if a in busy else (funders.get(a), False, times.get(a, 500.0))
+                        for a in addrs}
+        return Fake(mc.Chain())
+
+    def test_clusters(self):
+        flags, info = self.make().check(MINT)
+        self.assertEqual(info["clusters"], [{"wallets": 3, "pct": 12.0}, {"wallets": 2, "pct": 6.0}])
+        self.assertEqual(flags, ["CLUSTER"])  # 12 % >= 10 %
+        self.assertEqual(info["cluster_checked"], 7)  # OLD (busy wallet) skipped
+
+    def test_funder_of(self):
+        tx = {"transaction": {"message": {"accountKeys": [{"pubkey": "PAYER"}], "instructions": [
+            {"parsed": {"type": "transfer", "info": {"source": "BOSS", "destination": "W", "lamports": 1}}}]}},
+              "meta": {"innerInstructions": []}}
+        self.assertEqual(mc.Clusters.funder_of("W", tx), "BOSS")
+        tx["transaction"]["message"]["instructions"] = []
+        self.assertEqual(mc.Clusters.funder_of("W", tx), "PAYER")
+        self.assertIsNone(mc.Clusters.funder_of("PAYER", tx))
+
+    def test_batch_retries_rate_limited(self):
+        calls = []
+
+        def fake_get_json(url, data=None, timeout=25):
+            req = json.loads(data)
+            calls.append(len(req))
+            # first round: every second call is rate-limited
+            return [{"id": r["id"], "result": r["params"][0]} if len(calls) > 1 or r["id"] % 2 == 0
+                    else {"id": r["id"], "error": {"code": 429}} for r in req]
+        orig, mc.get_json = mc.get_json, fake_get_json
+        orig_sleep, mc.time.sleep = mc.time.sleep, lambda s: None
+        try:
+            out = mc.Clusters(mc.Chain()).rpc_batch("x", [[k] for k in range(4)])
+        finally:
+            mc.get_json, mc.time.sleep = orig, orig_sleep
+        self.assertEqual(out, [0, 1, 2, 3])
+        self.assertEqual(calls, [4, 2])
 
 
 class LaunchTests(unittest.TestCase):

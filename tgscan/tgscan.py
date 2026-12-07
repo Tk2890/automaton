@@ -125,6 +125,8 @@ def report(t: dict, s: Seen, holders_text: str = "") -> str:
         lines.append(h + top)
     if "BOT_TX" in t["flags"]:
         lines.append(bot_hint(t))
+    if cluster_text(t):
+        lines.append(cluster_text(t))
     if "dev_pct" in t:
         lines.append(f"Ersteller hält {t['dev_pct']} % (Start: {t.get('dev_initial_pct', '?')} %)")
     lines.append(f"Risiko {mc.verdict(t['risk'])} {t['risk']}/100: {', '.join(t['flags']) or 'keine Flags'}")
@@ -222,10 +224,29 @@ class Checker:
                 t["holders"] = g["count"]
         return t
 
+    def clusters(self, t: dict) -> dict:
+        """Bubblemap-style funding check (about 1-2 minutes), updates flags and risk."""
+        if not self.chain:
+            return t
+        f, info = self.chain.cluster_check(t)
+        t["flags"] += [x for x in f if x not in t["flags"]]
+        t.update(info)
+        t["risk"] = mc.risk(t["flags"])
+        return t
+
+
+def cluster_text(t: dict) -> str:
+    if t.get("clusters"):
+        parts = ", ".join(f"{c['wallets']} Wallets = {c['pct']} %" for c in t["clusters"][:3])
+        return f"Cluster (gleiche Geldquelle): {parts}"
+    if "clusters" in t:
+        return f"Cluster: keine (Top {t.get('cluster_checked', '?')} Holder geprüft)"
+    return ""
+
 
 def is_good(t: dict, max_risk: int) -> bool:
     # BOT_TX (volume bots) is only a hint: often paid marketing, judged by holder growth instead
-    bad = {"RUG", "DUMPING", "WASH", "BOTSPAM", "MINT_AUTH", "FREEZE", "BUNDLED", "BOT_WALLETS"}
+    bad = {"RUG", "DUMPING", "WASH", "BOTSPAM", "MINT_AUTH", "FREEZE", "BUNDLED", "BOT_WALLETS", "CLUSTER"}
     return t["risk"] < max_risk and not bad & set(t["flags"])
 
 
@@ -254,6 +275,10 @@ def summary_text(results: list[dict], tracker: Tracker, max_risk: int = 30,
             parts.append(f"Top10 {r['top10_pct']}%")
         if "BOT_TX" in r["flags"]:
             parts.append("⚠ Volumen-Bots")
+        if r.get("clusters"):
+            parts.append("Cluster " + "+".join(f"{c['pct']}%" for c in r["clusters"][:2]))
+        elif "clusters" in r:
+            parts.append("Cluster keine")
         if "dev_pct" in r:
             parts.append(f"Dev {r['dev_pct']}% (Start {r.get('dev_initial_pct', '?')}%)")
         if s:
@@ -405,6 +430,9 @@ async def run(a, cfg: dict) -> None:
         t = await loop.run_in_executor(None, checker.deep, mint)
         if not t or mc.established(t):
             return None
+        if is_good(t, a.max_risk) and not a.no_clusters and not a.fast:
+            print(f"  {t['symbol']}: Cluster-Check (ca. 1-2 Min.) …", flush=True)
+            t = await loop.run_in_executor(None, checker.clusters, t)
         if t.get("holders"):
             holders.record(mint, t["symbol"], t["holders"])
         text = report(t, s, holders.text(mint))
@@ -489,6 +517,8 @@ def main(argv=None) -> None:
     p.add_argument("--fast", action="store_true", help="ohne Start- und Wallet-Check (schneller)")
     p.add_argument("--recheck", type=float, default=15,
                    help="live: Holder der gefundenen Coins alle N Minuten neu zählen (Standard 15)")
+    p.add_argument("--no-clusters", action="store_true",
+                   help="ohne Cluster-Check (gleiche Geldquelle der Top-Holder)")
     p.add_argument("--no-send", action="store_true", help="nichts an „Gespeicherte Nachrichten“ schicken")
     a = p.parse_args(argv)
     # Telethon logs flood waits ("Sleeping for 30s ...") as warnings: show them so a pause is visible
