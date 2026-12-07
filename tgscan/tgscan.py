@@ -146,6 +146,44 @@ def is_good(t: dict, max_risk: int) -> bool:
     return t["risk"] < max_risk and not bad & set(t["flags"])
 
 
+def summary_text(results: list[dict], tracker: Tracker, max_risk: int = 30) -> str:
+    """Compact, copy-friendly summary of the deep-checked coins (one block per coin)."""
+    lines = [f"tgscan {time.strftime('%d.%m. %H:%M')} – {len(results)} Coins genau geprüft"]
+    for r in sorted(results, key=lambda r: r["risk"]):
+        s = tracker.seen.get(r["mint"])
+        ok = "✅" if is_good(r, max_risk) else "❌"
+        w = r.get("wallets") or {}
+        parts = [
+            f"{ok} {r['symbol']}",
+            f"Risiko {r['risk']} {','.join(r['flags']) or '-'}",
+            f"Alter {mc.age(r['age_h'])}",
+            f"MCap {mc.money(r['mcap'])} Liq {mc.money(r['liq'])}",
+            f"1h {pct(r['ch1h'])} 6h {pct(r['ch6h'])} 24h {pct(r['ch24'])}",
+            f"K/V1h {r['buys1h']:.0f}/{r['sells1h']:.0f} Vol1h {mc.money(r['vol1h'])}",
+        ]
+        if w:
+            parts.append(f"Wallets {w['traders']} ({w['buyers']}K/{w['sellers']}V)")
+        if "dev_pct" in r:
+            parts.append(f"Dev {r['dev_pct']}% (Start {r.get('dev_initial_pct', '?')}%)")
+        if s:
+            parts.append(f"Gruppen {len(s.chats)} Leute {len(s.senders)} Erw {s.mentions}")
+        lines.append(" | ".join(parts))
+        lines.append(r["mint"])
+    return "\n".join(lines)
+
+
+def copy_to_clipboard(text: str) -> bool:
+    """Termux (needs the Termux:API app) – silently skipped elsewhere."""
+    if not shutil.which("termux-clipboard-set"):
+        return False
+    try:
+        import subprocess
+        subprocess.run(["termux-clipboard-set"], input=text.encode(), timeout=10, check=True)
+        return True
+    except Exception:
+        return False
+
+
 # ------------------------------------------------------------------ telegram
 
 def load_config() -> dict:
@@ -283,12 +321,17 @@ async def run(a, cfg: dict) -> None:
         results.append(await deep_and_send(t["mint"], s, "📜 Aus dem Verlauf\n"))
     results = [r for r in results if r]
     if results:
-        print("\n===== Ergebnis der genauen Prüfung =====")
-        for r in sorted(results, key=lambda r: r["risk"]):
-            ok = "✅" if is_good(r, a.max_risk) else "❌"
-            print(f"{ok} {r['symbol'][:12]:12} Risiko {r['risk']:>3}  {mc.money(r['mcap'])}  {','.join(r['flags'])}")
-            if ok == "✅":
-                print(f"   {r['mint']}")
+        text = summary_text(results, tracker, a.max_risk)
+        print("\n" + text, flush=True)
+        out = HERE / "ergebnis.txt"
+        out.write_text(text + "\n", encoding="utf-8")
+        where = [f"gespeichert in {out}"]
+        if copy_to_clipboard(text):
+            where.append("in die Zwischenablage kopiert")
+        if not a.no_send:
+            await client.send_message("me", text, link_preview=False)
+            where.append("an deine Gespeicherten Nachrichten geschickt")
+        print("Ergebnis " + ", ".join(where) + ".", flush=True)
     if a.once:
         await client.disconnect()
         return

@@ -83,6 +83,11 @@ python tgscan.py --fast           # ohne Start- und Wallet-Check (schneller)
    `Grp` steht für verschiedene Gruppen, `Pers` für verschiedene Leute, die ihn gepostet haben, und `Erw`
    für die Erwähnungen insgesamt. Die besten 10 prüft es genau (mit `--deep N` änderbar), zeigt am Ende eine Zusammenfassung und schickt dir die guten.
 
+   Am Ende steht ein **kompaktes Ergebnis** (ein Block pro geprüftem Coin, mit Adresse). Es landet
+   in deinen **Gespeicherten Nachrichten** (außer mit `--no-send`), in der Datei `ergebnis.txt` und, wenn
+   die App Termux:API installiert ist, in der **Zwischenablage**. So kannst du es einfach kopieren und
+   weitergeben.
+
 2. **Live:** Taucht danach eine Adresse in 2 oder mehr Gruppen auf, prüft tgscan sie sofort und
    schickt dir eine Meldung, wenn das Risiko unter 30 liegt und keine harten Warnsignale da sind
    (Rug, Bündel-Start, Bot-Handel, Mint-Recht usw.).

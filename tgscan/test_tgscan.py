@@ -98,6 +98,23 @@ class ReportTests(unittest.TestCase):
         self.assertEqual([t["mint"] for t, _ in good], [PUMP])
 
 
+class SummaryTests(unittest.TestCase):
+    def test_summary_text(self):
+        tr = tg.Tracker()
+        tr.add(PUMP, 1, "A", 1000, 7)
+        tr.add(PUMP, 2, "B", 1000, 8)
+        good = dict(row(), wallets={"traders": 30, "buyers": 23, "sellers": 13}, dev_pct=0.0, dev_initial_pct=1.2)
+        bad = row(ETCH, flags=["BUNDLED", "DEV_EXITED"], risk=45)
+        txt = tg.summary_text([bad, good], tr)
+        lines = txt.splitlines()
+        self.assertTrue(lines[1].startswith("✅ POLYBEAR | Risiko 0 -"))  # sorted by risk
+        self.assertIn("Wallets 30 (23K/13V)", lines[1])
+        self.assertIn("Gruppen 2 Leute 2 Erw 2", lines[1])
+        self.assertEqual(lines[2], PUMP)
+        self.assertTrue(lines[3].startswith("❌ POLYBEAR | Risiko 45 BUNDLED,DEV_EXITED"))
+        self.assertEqual(lines[4], ETCH)
+
+
 class HistoryTests(unittest.TestCase):
     def test_scan_history_skips_quiet_and_private(self):
         import asyncio, datetime, io, contextlib, time
