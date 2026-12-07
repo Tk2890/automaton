@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import sys
 import time
 from dataclasses import dataclass, field
@@ -214,7 +215,12 @@ def print_ranking(tracker: Tracker, checker: Checker, top: int, max_risk: int) -
     by_mint = dict(ranked)
     rows = {t["mint"]: t for t in checker.market([m for m, _ in ranked[:150]])}
     good = []
-    print(f"\n{'Coin':12} {'Grp':>3} {'Pers':>4} {'Erw':>4} {'MCap':>6} {'Liq':>6} {'1h':>6} {'6h':>6} {'K/V 1h':>9}  Risiko / Flags")
+    narrow = shutil.get_terminal_size((100, 20)).columns < 90  # phone
+    if narrow:
+        print("\nCoin          Grp/Pers/Erw  MCap   Liq\n   1h / 6h   K/V 1h   Risiko Flags")
+    else:
+        print(f"\n{'Coin':12} {'Grp':>3} {'Pers':>4} {'Erw':>4} {'MCap':>6} {'Liq':>6} {'1h':>6} {'6h':>6} "
+              f"{'K/V 1h':>9}  Risiko / Flags")
     shown = 0
     for m, s in ranked:
         t = rows.get(m)
@@ -223,9 +229,15 @@ def print_ranking(tracker: Tracker, checker: Checker, top: int, max_risk: int) -
         shown += 1
         if shown <= top:
             bs = f"{t['buys1h']:.0f}/{t['sells1h']:.0f}"
-            print(f"{t['symbol'][:12]:12} {len(s.chats):>3} {len(s.senders):>4} {s.mentions:>4} "
-                  f"{mc.money(t['mcap']):>6} {mc.money(t['liq']):>6} {pct(t['ch1h']):>6} {pct(t['ch6h']):>6} "
-                  f"{bs:>9}  {t['risk']:>3} {','.join(t['flags'])}")
+            flags = ",".join(t["flags"])
+            if narrow:
+                print(f"{t['symbol'][:12]:12} {len(s.chats):>3}/{len(s.senders)}/{s.mentions:<4} "
+                      f"{mc.money(t['mcap']):>5} {mc.money(t['liq']):>5}\n"
+                      f"   {pct(t['ch1h'])} / {pct(t['ch6h'])}  {bs}  {t['risk']} {flags}")
+            else:
+                print(f"{t['symbol'][:12]:12} {len(s.chats):>3} {len(s.senders):>4} {s.mentions:>4} "
+                      f"{mc.money(t['mcap']):>6} {mc.money(t['liq']):>6} {pct(t['ch1h']):>6} {pct(t['ch6h']):>6} "
+                      f"{bs:>9}  {t['risk']:>3} {flags}")
         if len(s.chats) >= tracker.min_groups and is_good(t, max_risk):
             good.append((t, by_mint[m]))
     if not shown:
@@ -252,18 +264,31 @@ async def run(a, cfg: dict) -> None:
     async def deep_and_send(mint: str, s: Seen, prefix: str = "") -> None:
         t = await loop.run_in_executor(None, checker.deep, mint)
         if not t or mc.established(t):
-            return
+            return None
         text = report(t, s)
         print("\n" + text, flush=True)
         if is_good(t, a.max_risk) and not a.no_send:
             await client.send_message("me", prefix + text, link_preview=False)
+        return t
 
     await scan_history(client, cfg, tracker, a.hours, a.per_chat)
     good = await loop.run_in_executor(None, print_ranking, tracker, checker, a.top, a.max_risk)
-    for t, s in good[:a.deep]:
+    todo = good[:a.deep]
+    print(f"\n{len(good)} Coins ohne harte Warnsignale in {a.min_groups}+ Gruppen, prüfe die besten "
+          f"{len(todo)} genau (je ca. 30 s) …", flush=True)
+    results = []
+    for i, (t, s) in enumerate(todo, 1):
         tracker.reported.add(t["mint"])
-        print(f"\nPrüfe {t['symbol']} genau (ca. 30 s) …", flush=True)
-        await deep_and_send(t["mint"], s, "📜 Aus dem Verlauf\n")
+        print(f"\n[{i}/{len(todo)}] {t['symbol']} …", flush=True)
+        results.append(await deep_and_send(t["mint"], s, "📜 Aus dem Verlauf\n"))
+    results = [r for r in results if r]
+    if results:
+        print("\n===== Ergebnis der genauen Prüfung =====")
+        for r in sorted(results, key=lambda r: r["risk"]):
+            ok = "✅" if is_good(r, a.max_risk) else "❌"
+            print(f"{ok} {r['symbol'][:12]:12} Risiko {r['risk']:>3}  {mc.money(r['mcap'])}  {','.join(r['flags'])}")
+            if ok == "✅":
+                print(f"   {r['mint']}")
     if a.once:
         await client.disconnect()
         return
@@ -293,7 +318,7 @@ def main(argv=None) -> None:
     p.add_argument("--window", type=float, default=6, help="Zeitfenster für das Zählen in Stunden")
     p.add_argument("--max-risk", type=int, default=30, help="nur Coins unter diesem Risiko melden")
     p.add_argument("--top", type=int, default=20, help="so viele Zeilen in der Tabelle")
-    p.add_argument("--deep", type=int, default=3, help="so viele Verlaufs-Treffer genau prüfen")
+    p.add_argument("--deep", type=int, default=10, help="so viele Verlaufs-Treffer genau prüfen (Standard 10)")
     p.add_argument("--once", action="store_true", help="nur Verlauf auswerten, nicht live weiterlaufen")
     p.add_argument("--fast", action="store_true", help="ohne Start- und Wallet-Check (schneller)")
     p.add_argument("--no-send", action="store_true", help="nichts an „Gespeicherte Nachrichten“ schicken")
