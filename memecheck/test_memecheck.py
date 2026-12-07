@@ -98,6 +98,29 @@ class ChainTests(unittest.TestCase):
         self.assertEqual(info["top10_pct"], 40.0)  # without the 40 % pool
         self.assertEqual(f, ["TOP10"])
 
+    def test_gecko_fallback_when_rpc_limited(self):
+        class Limited(FakeChain):
+            def rpc(self, method, params):
+                if method == "getTokenLargestAccounts":
+                    raise RuntimeError("429 Too many requests")
+                return super().rpc(method, params)
+        t = mc.summarize(MINT, [pair()], NOW)
+        t.update(mcap=100_000, liq=20_000, curve=False)  # pool holds ~10 % of supply
+        orig = mc.gecko_holders
+        try:
+            mc.gecko_holders = lambda m: {"count": 571, "top10": 34.0, "top11_20": 14.3}
+            f, info = Limited().check(t)
+            self.assertEqual((info["holders"], info["top10_pct"]), (571, 24.0))
+            self.assertNotIn("TOP10", f)
+            mc.gecko_holders = lambda m: {"count": 90, "top10": 55.0, "top11_20": 10}
+            f, info = Limited().check(t)
+            self.assertIn("TOP10", f)
+            mc.gecko_holders = lambda m: None
+            f, info = Limited().check(t)
+            self.assertEqual(info["top10_error"], "Zugang limitiert")
+        finally:
+            mc.gecko_holders = orig
+
     def test_authorities(self):
         t = mc.summarize(MINT, [pair()], NOW)
         f, _ = FakeChain(mint_auth="X", freeze="Y").check(t)

@@ -250,6 +250,23 @@ def rpc_url(key: str = "") -> str:
     return PUBLIC_RPC
 
 
+GECKO_TOKEN_INFO = "https://api.geckoterminal.com/api/v2/networks/solana/tokens/{mint}/info"
+
+
+def gecko_holders(mint: str) -> dict | None:
+    """Free holder count and top-10 share from GeckoTerminal (pool included)."""
+    try:
+        h = (((get_json(GECKO_TOKEN_INFO.format(mint=mint)) or {}).get("data") or {})
+             .get("attributes") or {}).get("holders") or {}
+        dist = h.get("distribution_percentage") or {}
+        if not h.get("count") or dist.get("top_10") is None:
+            return None
+        return {"count": int(h["count"]), "top10": round(num(dist["top_10"]), 1),
+                "top11_20": round(num(dist.get("11_20")), 1)}
+    except Exception:
+        return None
+
+
 class Chain:
     def __init__(self, url: str = PUBLIC_RPC):
         self.url = url
@@ -288,7 +305,24 @@ class Chain:
             largest = self.rpc("getTokenLargestAccounts", [t["mint"]]).get("value", [])[:20]
         except Exception as e:
             # The public endpoint often rate-limits this call: rights are still checked.
-            info["top10_error"] = "Zugang limitiert" if "429" in str(e) or "Too many" in str(e) else str(e)[:60]
+            err = "Zugang limitiert" if "429" in str(e) or "Too many" in str(e) else str(e)[:60]
+            g = gecko_holders(t["mint"])
+            if not g:
+                info["top10_error"] = err
+                return flags, info
+            info["holders"] = g["count"]
+            info["top10_source"] = "GeckoTerminal"
+            if t.get("curve"):
+                # the bonding curve itself is one of the top 10 and holds an unknown share
+                info["top10_raw_pct"] = g["top10"]
+                return flags, info
+            # GeckoTerminal counts the pool as a holder: half the liquidity is in tokens
+            pool_pct = (t["liq"] / 2 / t["mcap"] * 100) if t.get("mcap") and t.get("liq") else 0
+            top10 = max(0.0, g["top10"] - pool_pct)
+            info["top10_pct"] = round(top10, 1)
+            info["top10_raw_pct"] = g["top10"]
+            if top10 > 30:
+                flags.append("TOP10")
             return flags, info
         if largest and supply:
             accs = self.rpc("getMultipleAccounts",
@@ -688,8 +722,13 @@ def print_detail(t: dict) -> None:
             src = "Helius, Untergrenze" if w.get("capped") else ("Helius" if "capped" in w else "Bitquery")
             print(f"Echte Wallets 1h ({src}): {w['traders']} ({w['buyers']} Käufer, {w['sellers']} Verkäufer), "
                   f"{w['trades']} Trades = {per:.1f} Trades pro Wallet")
+    if "holders" in t:
+        print(f"Holder: {t['holders']}")
     if "top10_pct" in t:
-        print(f"Top-10-Holder (ohne Pool): {t['top10_pct']}%")
+        src = f", geschätzt aus {t['top10_source']} ({t['top10_raw_pct']} % mit Pool)" if t.get("top10_source") else ""
+        print(f"Top-10-Holder (ohne Pool): {t['top10_pct']}%{src}")
+    elif "top10_raw_pct" in t:
+        print(f"Top-10-Holder: {t['top10_raw_pct']}% inkl. Bonding-Curve (Anteil der Curve unbekannt)")
     if "creator" in t:
         dev = (f"hält jetzt {t['dev_pct']} % (beim Start gekauft: {t['dev_initial_pct']} %)"
                if "dev_pct" in t else "Bestand unbekannt")

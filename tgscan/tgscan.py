@@ -113,6 +113,8 @@ def report(t: dict, s: Seen) -> str:
     w = t.get("wallets")
     if w:
         lines.append(f"Wallets (Stichprobe): {w['traders']} ({w['buyers']} Käufer / {w['sellers']} Verkäufer)")
+    if "top10_pct" in t:
+        lines.append(f"Holder: {t.get('holders', '?')} | Top 10 (ohne Pool): {t['top10_pct']} %")
     if "dev_pct" in t:
         lines.append(f"Ersteller hält {t['dev_pct']} % (Start: {t.get('dev_initial_pct', '?')} %)")
     lines.append(f"Risiko {mc.verdict(t['risk'])} {t['risk']}/100: {', '.join(t['flags']) or 'keine Flags'}")
@@ -163,6 +165,8 @@ def summary_text(results: list[dict], tracker: Tracker, max_risk: int = 30) -> s
         ]
         if w:
             parts.append(f"Wallets {w['traders']} ({w['buyers']}K/{w['sellers']}V)")
+        if "top10_pct" in r:
+            parts.append(f"Holder {r.get('holders', '?')} Top10 {r['top10_pct']}%")
         if "dev_pct" in r:
             parts.append(f"Dev {r['dev_pct']}% (Start {r.get('dev_initial_pct', '?')}%)")
         if s:

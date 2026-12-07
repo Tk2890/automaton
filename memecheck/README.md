@@ -83,8 +83,10 @@ keinen Account. Bei der Einzelprüfung (`python memecheck.py <TOKEN-ADRESSE>`) p
   Wallets im selben Block gekauft (`BUNDLED`, `SNIPED`)? Wer ist der Ersteller, wie viel hat er beim Start
   gekauft, und wie viel hält er heute noch (`DEV_HOLDS`)? Bei Coins mit über 25.000 Transaktionen ist der
   Start nicht mehr erreichbar, das wird dann angezeigt.
-- **Top-10-Holder:** Diese Abfrage sperrt der öffentliche Zugang oft („Zugang limitiert“). Dann zeigt
-  memecheck das an. Prüfe die Holder in dem Fall auf [quantumorb.app](https://quantumorb.app).
+- **Holder:** Wie viele Wallets halten den Coin, und wie viel halten die Top 10 (ohne Pool)? Der
+  öffentliche Solana-Zugang sperrt diese Abfrage oft. memecheck nimmt dann die kostenlosen Holder-Daten
+  von GeckoTerminal und rechnet den Anteil des Pools heraus (geschätzt aus der Liquidität). Bei Coins
+  auf der Bonding-Curve geht das nicht, weil die Curve selbst einer der Top-Holder ist.
 
 Eine Einzelprüfung dauert etwa 30 Sekunden, weil der öffentliche Zugang langsam abgefragt werden muss.
 Beim Scan zählt `--wallets` die Wallets auch für alle Tokens (25er-Stichprobe). Das dauert mehrere
