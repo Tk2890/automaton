@@ -144,7 +144,7 @@ class Checker:
 
 
 def is_good(t: dict, max_risk: int) -> bool:
-    bad = {"RUG", "DUMPING", "WASH", "BOTSPAM", "MINT_AUTH", "FREEZE", "BUNDLED", "BOT_WALLETS"}
+    bad = {"RUG", "DUMPING", "WASH", "BOTSPAM", "MINT_AUTH", "FREEZE", "BUNDLED", "BOT_WALLETS", "BOT_TX"}
     return t["risk"] < max_risk and not bad & set(t["flags"])
 
 

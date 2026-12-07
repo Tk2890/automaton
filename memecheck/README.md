@@ -114,6 +114,7 @@ Mit `--no-chain` lässt du Rechte und Holder aus, mit `--no-wallets` die Wallet-
 | `LATE` | 15 | Über +300 % in 24 h: der Pump ist vermutlich schon gelaufen |
 | `COPYCAT` | 15 | Mehrere Tokens mit gleichem Namen |
 | `BOT_WALLETS` | 25 | Immer dieselben wenigen Wallets handeln: Bot-Farm statt echter Käufer *(Einzelprüfung)* |
+| `BOT_TX` | 25 | Über 300 Transaktionen pro Stunde, aber in der Stichprobe kaum echte Wallet-Käufe oder -Verkäufe: Volumen-Bots *(Einzelprüfung)* |
 | `FEW_HOLDERS` | 15 | Über 20 K $ Volumen, aber weniger als 15 Wallets *(nur mit Helius oder Bitquery)* |
 | `BORROWED_X` | 10 | Profil verlinkt den Tweet eines fremden Accounts statt eines eigenen (`--new`) |
 | `BUNDLED` | 25 | Beim Start kauften 3+ fremde Wallets im selben Block: gebündelter Start *(Einzelprüfung)* |

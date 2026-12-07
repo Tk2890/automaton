@@ -390,6 +390,17 @@ class LaunchChain(mc.Chain):
         raise AssertionError(method)
 
 
+class BotTxTests(unittest.TestCase):
+    def test_bot_tx(self):
+        t = {"vol1h": 250_000, "wallets": {"traders": 2, "buyers": 0, "sellers": 2, "trades": 2,
+                                           "sample": True, "tx_1h": 1000}}
+        self.assertEqual(mc.wallet_flags(t), ["BOT_TX"])
+        t["wallets"].update(traders=25, buyers=14, sellers=12, trades=30)
+        self.assertEqual(mc.wallet_flags(t), [])
+        t["wallets"].update(traders=2, trades=2, tx_1h=40)  # quiet token: small sample is normal
+        self.assertEqual(mc.wallet_flags(t), [])
+
+
 class LaunchTests(unittest.TestCase):
     def test_bundle_and_dev_holding(self):
         c = LaunchChain([("create", 100, "DEV", 50_000_000), ("b1", 100, "X1", 10), ("b2", 100, "X2", 10),

@@ -72,6 +72,7 @@ FLAGS = {
     "SNIPED":     (5,  "1-2 Wallets kauften schon im Startblock mit (Sniper)"),
     "DEV_EXITED": (20, "Der Ersteller hat seine Start-Tokens schon fast komplett verkauft (junger Coin)"),
     "CTO":        (0,  "Community-Takeover: die Community führt den Coin, ein ausgestiegener Ersteller ist hier normal"),
+    "BOT_TX":     (25, "Viel Handel, aber kaum echte Wallet-Käufe: das Volumen machen Bots"),
     "BOT_WALLETS": (25, "Wenige Wallets machen sehr viele Trades: Bot-Farm statt echter Käufer"),
     "FEW_HOLDERS": (15, "Kaum echte Wallets handeln, trotz Volumen"),
     "NO_SOCIALS": (5,  "Keine Socials hinterlegt"),
@@ -530,6 +531,10 @@ def wallet_flags(t: dict) -> list[str]:
         # Sample of recent trades: under 15 % distinct wallets = the same few wallets trade over and over.
         if w["trades"] >= 40 and w["traders"] / w["trades"] < 0.15:
             f.append("BOT_WALLETS")
+        # Busy token, but almost none of the sampled transactions is a plain wallet buy/sell:
+        # the volume runs through bots/routers (arbitrage, volume bots), not people.
+        if w.get("tx_1h", 0) >= 300 and w["trades"] < 10:
+            f.append("BOT_TX")
         return f
     if w["trades"] >= 200 and w["trades"] / max(w["traders"], 1) > 15:
         f.append("BOT_WALLETS")
