@@ -98,5 +98,44 @@ class ReportTests(unittest.TestCase):
         self.assertEqual([t["mint"] for t, _ in good], [PUMP])
 
 
+class HistoryTests(unittest.TestCase):
+    def test_scan_history_skips_quiet_and_private(self):
+        import asyncio, datetime, io, contextlib, time
+        now = datetime.datetime.fromtimestamp(time.time(), datetime.timezone.utc)
+        old = now - datetime.timedelta(days=3)
+
+        class D:
+            def __init__(self, id, name, group, date):
+                self.id, self.name, self.is_group, self.is_channel, self.date = id, name, group, False, date
+
+        class M:
+            def __init__(self, text, date, sender=1):
+                self.message, self.date, self.sender_id = text, date, sender
+
+        chats = [D(1, "Alpha", True, now), D(2, "Beta", True, now), D(3, "Quiet", True, old),
+                 D(4, "Mama", False, now)]
+        msgs = {1: [M(f"buy {PUMP}", now)], 2: [M(f"{PUMP} 🚀", now, 2), M(ETCH, old)]}
+        read = []
+
+        class Client:
+            async def iter_dialogs(self):
+                for d in chats:
+                    yield d
+
+            async def iter_messages(self, d, limit):
+                read.append(d.name)
+                for m in msgs.get(d.id, []):
+                    yield m
+
+        tr = tg.Tracker(min_groups=2)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            asyncio.run(tg.scan_history(Client(), {}, tr, hours=6, per_chat=100))
+        self.assertEqual(read, ["Alpha", "Beta"])  # quiet group and private chat not read
+        self.assertEqual(list(tr.seen), [PUMP])  # ETCH mention is older than the window
+        self.assertEqual(len(tr.seen[PUMP].chats), 2)
+        self.assertIn("[2/2] Beta", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
 import os
 import re
 import sys
@@ -179,21 +180,33 @@ def make_client(cfg: dict):
 
 async def scan_history(client, cfg: dict, tracker: Tracker, hours: float, per_chat: int) -> None:
     cutoff = time.time() - hours * 3600
-    n_chats = 0
-    async for d in client.iter_dialogs():
-        if not (d.is_group or d.is_channel) or not chat_allowed(d.name, cfg):
-            continue
-        n_chats += 1
+    start = time.time()
+    print(f"Lade deine Chat-Liste … (Verlauf der letzten {hours:g} h)", flush=True)
+    dialogs = [d async for d in client.iter_dialogs()]
+    chats = [d for d in dialogs if (d.is_group or d.is_channel) and chat_allowed(d.name, cfg)]
+    active = [d for d in chats if d.date and d.date.timestamp() >= cutoff]
+    print(f"{len(dialogs)} Chats, davon {len(chats)} Gruppen/Kanäle, {len(active)} mit neuen Nachrichten. "
+          f"Lese …", flush=True)
+    for i, d in enumerate(active, 1):
+        found_before = len(tracker.seen)
+        n_msgs = n_addr = 0
         try:
             async for msg in client.iter_messages(d, limit=per_chat):
                 ts = msg.date.timestamp()
                 if ts < cutoff:
                     break
+                n_msgs += 1
                 for m in extract_mints(msg.message or ""):
+                    n_addr += 1
                     tracker.add(m, d.id, d.name, ts, msg.sender_id)
         except Exception as e:  # no access, deleted, flood wait ...
-            print(f"! {d.name}: {str(e)[:80]}", file=sys.stderr)
-    print(f"{n_chats} Gruppen/Kanäle gelesen, {len(tracker.seen)} verschiedene Adressen gefunden.")
+            print(f"  ! {d.name[:30]}: {str(e)[:80]}", flush=True)
+            continue
+        new = len(tracker.seen) - found_before
+        print(f"  [{i}/{len(active)}] {d.name[:30]:30} {n_msgs:>4} Nachr., {n_addr:>3} Adressen"
+              + (f" ({new} neu)" if new else ""), flush=True)
+    print(f"Fertig nach {time.time() - start:.0f} s: {len(active)} Gruppen/Kanäle gelesen, "
+          f"{len(tracker.seen)} verschiedene Adressen gefunden. Prüfe Marktdaten …", flush=True)
 
 
 def print_ranking(tracker: Tracker, checker: Checker, top: int, max_risk: int) -> list[tuple[dict, Seen]]:
@@ -226,7 +239,10 @@ async def run(a, cfg: dict) -> None:
     tracker = Tracker(window_h=a.window, min_groups=a.min_groups)
     checker = Checker(deep=not a.fast)
     client = make_client(cfg)
+    print("Verbinde mit Telegram …", flush=True)
     await client.start()  # asks for phone number and login code on first run, in this terminal
+    me = await client.get_me()
+    print(f"Eingeloggt als {me.first_name or me.username}.", flush=True)
     try:
         os.chmod(HERE / "tgscan.session", 0o600)
     except OSError:
@@ -246,6 +262,7 @@ async def run(a, cfg: dict) -> None:
     good = await loop.run_in_executor(None, print_ranking, tracker, checker, a.top, a.max_risk)
     for t, s in good[:a.deep]:
         tracker.reported.add(t["mint"])
+        print(f"\nPrüfe {t['symbol']} genau (ca. 30 s) …", flush=True)
         await deep_and_send(t["mint"], s, "📜 Aus dem Verlauf\n")
     if a.once:
         await client.disconnect()
@@ -281,6 +298,8 @@ def main(argv=None) -> None:
     p.add_argument("--fast", action="store_true", help="ohne Start- und Wallet-Check (schneller)")
     p.add_argument("--no-send", action="store_true", help="nichts an „Gespeicherte Nachrichten“ schicken")
     a = p.parse_args(argv)
+    # Telethon logs flood waits ("Sleeping for 30s ...") as warnings: show them so a pause is visible
+    logging.basicConfig(level=logging.WARNING, format="  ⏳ %(message)s")
     try:
         asyncio.run(run(a, load_config()))
     except KeyboardInterrupt:
