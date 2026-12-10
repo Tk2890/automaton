@@ -347,7 +347,9 @@ def make_client(cfg: dict):
     except ImportError:
         sys.exit("Telethon fehlt: pip install telethon")
     session = str(HERE / "tgscan")
-    client = TelegramClient(session, cfg["api_id"], cfg["api_hash"])
+    # keep reconnecting forever (phone sleep, Wi-Fi <-> mobile data) instead of giving up after 5 tries
+    client = TelegramClient(session, cfg["api_id"], cfg["api_hash"],
+                            connection_retries=None, retry_delay=10, auto_reconnect=True)
     return client
 
 
@@ -494,11 +496,13 @@ async def run(a, cfg: dict) -> None:
                         await client.send_message("me", text, link_preview=False)
 
     asyncio.create_task(watch_holders())
+    stats = {"msgs": 0}
     print(f"Holder-Wachstum der gefundenen Coins wird alle {a.recheck:g} Minuten geprüft.", flush=True)
     print(f"\nLive: warte auf Adressen, die in {a.min_groups}+ Gruppen auftauchen (Strg+C zum Beenden) …", flush=True)
 
     @client.on(events.NewMessage(incoming=True))
     async def on_msg(ev):
+        stats["msgs"] += 1
         if ev.is_private:
             return
         chat = await ev.get_chat()
@@ -509,7 +513,16 @@ async def run(a, cfg: dict) -> None:
             if tracker.add(m, ev.chat_id, title, ev.message.date.timestamp(), ev.sender_id):
                 asyncio.create_task(deep_and_send(m, tracker.seen[m], "🚨 Neu in mehreren Gruppen\n"))
 
+    async def heartbeat():
+        while True:
+            await asyncio.sleep(a.heartbeat * 60)
+            print(f"[{time.strftime('%H:%M')}] läuft noch: {stats['msgs']} neue Nachrichten, "
+                  f"{len(tracker.seen)} Adressen im Blick", flush=True)
+            stats["msgs"] = 0
+
+    asyncio.create_task(heartbeat())
     await client.run_until_disconnected()
+    print(f"[{time.strftime('%H:%M')}] Verbindung zu Telegram beendet.", flush=True)
 
 
 def main(argv=None) -> None:
@@ -527,19 +540,35 @@ def main(argv=None) -> None:
                    help="live: Holder der gefundenen Coins alle N Minuten neu zählen (Standard 15)")
     p.add_argument("--no-clusters", action="store_true",
                    help="ohne Cluster-Check (gleiche Geldquelle der Top-Holder)")
+    p.add_argument("--heartbeat", type=float, default=30,
+                   help="live: alle N Minuten eine Lebenszeichen-Zeile im Terminal (Standard 30)")
     p.add_argument("--no-send", action="store_true", help="nichts an „Gespeicherte Nachrichten“ schicken")
     a = p.parse_args(argv)
     # Telethon logs flood waits ("Sleeping for 30s ...") as warnings: show them so a pause is visible
     logging.basicConfig(level=logging.WARNING, format="  ⏳ %(message)s")
-    try:
-        asyncio.run(run(a, load_config()))
-    except KeyboardInterrupt:
-        pass
-    except Exception as e:
-        if "database is locked" in str(e):
-            sys.exit("tgscan läuft schon (in einer anderen Termux-Sitzung oder im Hintergrund).\n"
-                     "Beende es dort mit Strg+C oder hier mit:  pkill -f tgscan.py  und starte dann neu.")
-        raise
+    cfg = load_config()
+    restarts = 0
+    while True:
+        try:
+            asyncio.run(run(a, cfg))
+        except KeyboardInterrupt:
+            return
+        except Exception as e:
+            if "database is locked" in str(e):
+                sys.exit("tgscan läuft schon (in einer anderen Termux-Sitzung oder im Hintergrund).\n"
+                         "Beende es dort mit Strg+C oder hier mit:  pkill -f tgscan.py  und starte dann neu.")
+            print(f"[{time.strftime('%H:%M')}] Fehler: {type(e).__name__}: {str(e)[:120]}", flush=True)
+        if a.once:
+            return
+        # live mode must not end by itself: reconnect and only read the last minutes again
+        restarts += 1
+        wait = min(300, 30 * restarts)
+        print(f"Starte in {wait} s neu (Neustart Nr. {restarts}) …", flush=True)
+        try:
+            time.sleep(wait)
+        except KeyboardInterrupt:
+            return
+        a.hours = max(0.5, wait / 3600 + 0.25)
 
 
 if __name__ == "__main__":

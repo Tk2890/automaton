@@ -109,6 +109,11 @@ Kauf mit Stop −30 % und Ziel 2× in den letzten Tagen funktioniert, und was sa
 tgscan sortiert solche Coins nicht aus, sondern meldet sie mit dem Hinweis „⚠ Volumen-Bots aktiv“. Volumen
 und Käufe sind dann wenig aussagekräftig. Ob echte Käufer kommen, siehst du am Holder-Wachstum.
 
+**Läuft von selbst weiter:** Reißt die Verbindung ab (Handy schläft, Wechsel zwischen WLAN und Mobilfunk),
+verbindet tgscan sich immer wieder neu. Stürzt es ab, startet es nach 30 Sekunden selbst neu und liest nur die
+letzten Minuten nach. Alle 30 Minuten schreibt es eine Zeile „läuft noch: … neue Nachrichten“ ins Terminal.
+Siehst du diese Zeilen nicht mehr, hat Android Termux beendet.
+
 Auf dem Handy läuft das nur, solange Termux offen ist. Damit Android es nicht beendet: in Termux
 `termux-wake-lock` eingeben.
 

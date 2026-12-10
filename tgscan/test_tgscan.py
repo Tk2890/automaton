@@ -196,6 +196,46 @@ class SimLineTests(unittest.TestCase):
         self.assertIn("Chancen: unklar", tg.summary_text([t], tr))
 
 
+class RestartTests(unittest.TestCase):
+    def test_live_mode_restarts_after_errors(self):
+        import io, contextlib
+        calls = []
+
+        async def fake_run(a, cfg):
+            calls.append(a.hours)
+            if len(calls) == 1:
+                raise ConnectionError("network gone")
+            if len(calls) == 2:
+                return  # disconnected normally
+            raise KeyboardInterrupt
+
+        saved = (tg.run, tg.load_config, tg.time.sleep)
+        tg.run, tg.load_config, tg.time.sleep = fake_run, (lambda: {}), (lambda s: None)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                tg.main(["--hours", "6"])
+        finally:
+            tg.run, tg.load_config, tg.time.sleep = saved
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(calls[0], 6)
+        self.assertLess(calls[1], 1)  # after a restart only the last minutes are read again
+        self.assertIn("Fehler: ConnectionError", out.getvalue())
+
+    def test_once_does_not_restart(self):
+        calls = []
+
+        async def fake_run(a, cfg):
+            calls.append(1)
+
+        saved = (tg.run, tg.load_config)
+        tg.run, tg.load_config = fake_run, (lambda: {})
+        try:
+            tg.main(["--once"])
+        finally:
+            tg.run, tg.load_config = saved
+        self.assertEqual(calls, [1])
+
+
 class HistoryTests(unittest.TestCase):
     def test_scan_history_skips_quiet_and_private(self):
         import asyncio, datetime, io, contextlib, time
