@@ -182,6 +182,20 @@ class ClusterTextTests(unittest.TestCase):
         self.assertFalse(tg.is_good(t, 30))
 
 
+class SimLineTests(unittest.TestCase):
+    def test_sim_in_report_and_summary(self):
+        t = row()
+        t["sim"] = {"stop": 30, "target": 100, "horizon": 24, "data_h": 80,
+                    "history": {"n": 100, "target": 13, "stop": 69, "open": 18, "avg_ret": -0.07},
+                    "mc": {"paths": 5000, "target": 1750, "stop": 2900, "open": 350, "avg_ret": 0.19,
+                           "median_ret": -0.3}}
+        tr = tg.Tracker()
+        tr.add(PUMP, 1, "A", 1000)
+        txt = tg.report(t, tr.seen[PUMP])
+        self.assertIn("Vergangenheit (100 Einstiege): Ziel zuerst 13%, Stop zuerst 69%", txt)
+        self.assertIn("Chancen: unklar", tg.summary_text([t], tr))
+
+
 class HistoryTests(unittest.TestCase):
     def test_scan_history_skips_quiet_and_private(self):
         import asyncio, datetime, io, contextlib, time

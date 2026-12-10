@@ -455,6 +455,50 @@ class ClusterTests(unittest.TestCase):
         self.assertEqual(calls, [4, 2])
 
 
+class SimTests(unittest.TestCase):
+    def test_fill_bars_fills_gaps_with_last_close(self):
+        raw = [[1200, 2, 2, 2, 2, 1], [600, 1, 1.5, 0.9, 1.2, 1]]  # newest first, 900 s missing
+        bars = mc.fill_bars(raw)
+        self.assertEqual([b[0] for b in bars], [600, 900, 1200])
+        self.assertEqual(bars[1], (900, 1.2, 1.2, 1.2, 1.2))
+
+    def test_first_hit_is_conservative(self):
+        bars = [(0, 1, 1.1, 0.95, 1.0), (300, 1, 2.5, 0.5, 1.0)]  # 2nd candle touches both
+        self.assertEqual(mc.first_hit(1.0, bars, 0.7, 2.0), ("stop", 0.7))
+        self.assertEqual(mc.first_hit(1.0, bars[:1], 0.7, 2.0), ("open", 1.0))
+        self.assertEqual(mc.first_hit(1.0, [(0, 1, 2.1, 0.9, 2)], 0.7, 2.0), ("target", 2.0))
+
+    def test_history_steady_rise_hits_target(self):
+        bars = [(k * 300, 1.01 ** k, 1.01 ** k, 1.01 ** k, 1.01 ** k) for k in range(300)]
+        r = mc.history_test(bars, 30, 100, horizon_h=12, every=1)  # +1 % per candle: 2x in 70 candles
+        self.assertEqual((r["stop"], r["open"]), (0, 0))
+        self.assertEqual(r["target"], r["n"])
+        self.assertAlmostEqual(r["avg_ret"], 1.0)
+
+    def test_monte_carlo_falling_coin_and_repeatable(self):
+        bars = [(k * 300, 0.99 ** k, 0.99 ** k, 0.99 ** (k + 1), 0.99 ** (k + 1)) for k in range(200)]
+        a = mc.monte_carlo(bars, 30, 100, horizon_h=12, paths=200)
+        self.assertEqual((a["stop"], a["target"]), (200, 0))
+        self.assertEqual(a, mc.monte_carlo(bars, 30, 100, horizon_h=12, paths=200))  # same seed
+
+    def test_verdict(self):
+        mk = lambda h, m: {"history": {"n": 10, "avg_ret": h}, "mc": {"paths": 10, "avg_ret": m}}
+        self.assertEqual(mc.sim_verdict(mk(0.2, 0.3)), "eher günstig")
+        self.assertEqual(mc.sim_verdict(mk(-0.2, 0.3)), "eher ungünstig")
+        self.assertTrue(mc.sim_verdict(mk(-0.07, 0.19)).startswith("unklar"))
+        self.assertEqual(mc.sim_verdict(mk(0.0, 0.05)), "etwa ausgeglichen (Münzwurf)")
+
+    def test_too_little_data(self):
+        orig = mc.gecko_bars
+        mc.gecko_bars = lambda pool: [(k * 300, 1, 1, 1, 1) for k in range(20)]  # 1.7 h
+        try:
+            r = mc.simulate({"pairs": ["P"]})
+        finally:
+            mc.gecko_bars = orig
+        self.assertIn("zu wenig Kursdaten", r["error"])
+        self.assertIn("nicht möglich", mc.sim_text(r)[0])
+
+
 class LaunchTests(unittest.TestCase):
     def test_bundle_and_dev_holding(self):
         c = LaunchChain([("create", 100, "DEV", 50_000_000), ("b1", 100, "X1", 10), ("b2", 100, "X2", 10),

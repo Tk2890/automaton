@@ -102,6 +102,9 @@ Top-Holder von derselben Geldquelle stammen, so wie es eine Bubblemap zeigt. Das
 pro Coin. Halten verbundene Wallets zusammen über 10 %, fällt der Coin durch (`CLUSTER`). Mit
 `--no-clusters` lässt du den Check weg.
 
+**Chancen-Check:** Jede genau geprüfte Meldung enthält den Chancen-Check aus memecheck: Wie oft hätte ein
+Kauf mit Stop −30 % und Ziel 2× in den letzten Tagen funktioniert, und was sagen 5.000 Simulationen?
+
 **Volumen-Bots (`BOT_TX`):** Viele Teams lassen Volumen-Bots laufen, damit ihr Coin in den Trends auftaucht.
 tgscan sortiert solche Coins nicht aus, sondern meldet sie mit dem Hinweis „⚠ Volumen-Bots aktiv“. Volumen
 und Käufe sind dann wenig aussagekräftig. Ob echte Käufer kommen, siehst du am Holder-Wachstum.

@@ -601,6 +601,154 @@ class Clusters:
         return flags, info
 
 
+# ------------------------------------------------------------------ trade simulator ("time machine")
+
+GECKO_OHLCV = ("https://api.geckoterminal.com/api/v2/networks/solana/pools/{pool}/ohlcv/minute"
+               "?aggregate=5&limit=1000&currency=usd")
+BAR = 300  # seconds per candle
+
+
+def gecko_bars(pool: str) -> list[tuple[int, float, float, float, float]]:
+    """5-minute candles (ts, open, high, low, close), oldest first, on a gapless grid.
+
+    GeckoTerminal leaves out candles without trades: those are filled with the last close.
+    """
+    d = get_json(GECKO_OHLCV.format(pool=pool)) or {}
+    raw = (((d.get("data") or {}).get("attributes") or {}).get("ohlcv_list")) or []
+    return fill_bars(raw)
+
+
+def fill_bars(raw: list) -> list[tuple[int, float, float, float, float]]:
+    rows = sorted((int(r[0]), float(r[1]), float(r[2]), float(r[3]), float(r[4])) for r in raw if r[4])
+    out: list[tuple[int, float, float, float, float]] = []
+    for r in rows:
+        while out and r[0] - out[-1][0] > BAR:
+            c = out[-1][4]
+            out.append((out[-1][0] + BAR, c, c, c, c))
+        out.append(r)
+    return out
+
+
+def first_hit(entry: float, bars, stop_px: float, target_px: float) -> tuple[str, float]:
+    """Walk candles after the entry: ('target'|'stop'|'open', exit price or last close).
+
+    If one candle touches both, the stop counts (conservative: we cannot see the order inside it).
+    """
+    last = entry
+    for _, _, h, l, c in bars:
+        if l <= stop_px:
+            return "stop", stop_px
+        if h >= target_px:
+            return "target", target_px
+        last = c
+    return "open", last
+
+
+def history_test(bars, stop_pct: float, target_pct: float, horizon_h: float, every: int = 3) -> dict:
+    """Every past candle as an entry (every `every`-th): which came first within the horizon?"""
+    n = int(horizon_h * 3600 / BAR)
+    res = {"target": 0, "stop": 0, "open": 0}
+    rets = []
+    for i in range(0, len(bars) - n, every):
+        entry = bars[i][4]
+        kind, px = first_hit(entry, bars[i + 1:i + 1 + n], entry * (1 - stop_pct / 100),
+                             entry * (1 + target_pct / 100))
+        res[kind] += 1
+        rets.append(px / entry - 1)
+    res["n"] = sum(res[k] for k in ("target", "stop", "open"))
+    res["avg_ret"] = sum(rets) / len(rets) if rets else 0.0
+    return res
+
+
+def monte_carlo(bars, stop_pct: float, target_pct: float, horizon_h: float, paths: int = 5000,
+                seed: int = 19, block: int = 6) -> dict:
+    """Replay the next hours many times from the coin's own candles (blocks of `block` candles,
+    so streaks stay together). Each candle is moved as ratios to its previous close."""
+    import random
+    steps = []
+    for (_, _, _, _, pc), (_, o, h, l, c) in zip(bars, bars[1:]):
+        if pc > 0:
+            steps.append((h / pc, l / pc, c / pc))
+    n = int(horizon_h * 3600 / BAR)
+    res = {"target": 0, "stop": 0, "open": 0, "paths": paths, "seed": seed}
+    if len(steps) < block * 4:
+        return {**res, "paths": 0}
+    rng = random.Random(seed)
+    finals = []
+    for _ in range(paths):
+        price, kind = 1.0, "open"
+        k = 0
+        while k < n and kind == "open":
+            start = rng.randrange(0, len(steps) - block)
+            for h, l, c in steps[start:start + block]:
+                if price * l <= 1 - stop_pct / 100:
+                    kind, price = "stop", 1 - stop_pct / 100
+                    break
+                if price * h >= 1 + target_pct / 100:
+                    kind, price = "target", 1 + target_pct / 100
+                    break
+                price *= c
+                k += 1
+                if k >= n:
+                    break
+        res[kind] += 1
+        finals.append(price - 1)
+    finals.sort()
+    res["median_ret"] = finals[len(finals) // 2]
+    res["avg_ret"] = sum(finals) / len(finals)
+    return res
+
+
+def simulate(t: dict, stop_pct: float = 30, target_pct: float = 100, horizon_h: float = 24) -> dict:
+    pool = (t.get("pairs") or [None])[0]
+    if not pool:
+        return {"error": "kein Pool gefunden"}
+    bars = gecko_bars(pool)
+    hours = len(bars) * BAR / 3600
+    out = {"stop": stop_pct, "target": target_pct, "horizon": horizon_h, "data_h": round(hours, 1)}
+    if hours < 6:
+        return {**out, "error": f"zu wenig Kursdaten ({hours:.1f} h)"}
+    h = min(horizon_h, hours / 3)  # leave enough history to test against
+    out["horizon"] = round(h, 1)
+    out["history"] = history_test(bars, stop_pct, target_pct, h)
+    out["mc"] = monte_carlo(bars, stop_pct, target_pct, h)
+    return out
+
+
+def sim_verdict(r: dict) -> str:
+    """Conservative: favourable only if the real past AND the simulation both say so."""
+    evs = [x["avg_ret"] for x in (r.get("history") or {}, r.get("mc") or {})
+           if x.get("n") or x.get("paths")]
+    if not evs:
+        return "keine Aussage möglich"
+    if min(evs) > 0.10:
+        return "eher günstig"
+    if min(evs) < -0.10:
+        return "eher ungünstig"
+    if max(evs) - min(evs) > 0.20:
+        return "unklar: Vergangenheit und Simulation widersprechen sich"
+    return "etwa ausgeglichen (Münzwurf)"
+
+
+def sim_text(r: dict) -> list[str]:
+    if r.get("error"):
+        return [f"Chancen-Check: nicht möglich ({r['error']})"]
+    hs, mc_ = r["history"], r["mc"]
+    lines = [f"Chancen-Check: Kauf jetzt, Stop -{r['stop']:g} %, Ziel +{r['target']:g} %, "
+             f"Zeitraum {r['horizon']:g} h (Kursdaten: {r['data_h']:g} h)"]
+    if hs["n"]:
+        lines.append(f"  Vergangenheit ({hs['n']} Einstiege): Ziel zuerst {hs['target'] / hs['n']:.0%}, "
+                     f"Stop zuerst {hs['stop'] / hs['n']:.0%}, weder noch {hs['open'] / hs['n']:.0%} "
+                     f"| Ø Ergebnis {hs['avg_ret']:+.0%}")
+    if mc_.get("paths"):
+        p = mc_["paths"]
+        lines.append(f"  {p} Simulationen: Ziel zuerst {mc_['target'] / p:.0%}, Stop zuerst {mc_['stop'] / p:.0%}, "
+                     f"weder noch {mc_['open'] / p:.0%} | Ø Ergebnis {mc_['avg_ret']:+.0%}, "
+                     f"Median {mc_['median_ret']:+.0%}")
+    lines.append(f"  Einschätzung: {sim_verdict(r)}. Statistik aus den letzten Tagen, keine Vorhersage.")
+    return lines
+
+
 # ------------------------------------------------------------------ main flows
 
 # ------------------------------------------------------------------ bitquery (optional)
@@ -939,6 +1087,8 @@ def print_detail(t: dict) -> None:
         print(f"Top-10-Holder: nicht verfügbar ({t['top10_error']}). Prüfe die Holder auf quantumorb.app.")
     if "chain_error" in t:
         print(f"Holder-Check fehlgeschlagen: {t['chain_error']}")
+    if t.get("sim"):
+        print("\n" + "\n".join(sim_text(t["sim"])))
     print(f"\nRisiko: {verdict(t['risk'])} ({t['risk']}/100)")
     for f in t["flags"]:
         print(f"  ⚠ {f}: {FLAGS[f][1]}")
@@ -1128,6 +1278,10 @@ def main(argv=None) -> None:
     ap.add_argument("--watch", type=float, metavar="MIN", help="Scan alle MIN Minuten wiederholen")
     ap.add_argument("--json", action="store_true", help="JSON ausgeben")
     ap.add_argument("--no-chain", action="store_true", help="Holder-Check auslassen")
+    ap.add_argument("--no-sim", action="store_true", help="Chancen-Check (Simulation) auslassen")
+    ap.add_argument("--stop", type=float, default=30, help="Chancen-Check: Stop-Loss in %% (Standard 30)")
+    ap.add_argument("--target", type=float, default=100, help="Chancen-Check: Ziel in %% (Standard 100 = 2x)")
+    ap.add_argument("--hours", type=float, default=24, help="Chancen-Check: Zeitraum in Stunden (Standard 24)")
     ap.add_argument("--no-clusters", action="store_true",
                     help="Cluster-Check (gleiche Geldquelle der Top-Holder, ca. 1-2 Min.) auslassen")
     ap.add_argument("--no-bitquery", action="store_true", help="Wallet-Zählung über Bitquery auslassen")
@@ -1181,6 +1335,12 @@ def main(argv=None) -> None:
             rows = analyze(a.mints, boosted, chain, mint_wallets, cto=cto_mints())
             if not rows:
                 print("Kein Handelspaar auf DexScreener gefunden.")
+            if not a.no_sim:
+                for t in rows:
+                    try:
+                        t["sim"] = simulate(t, a.stop, a.target, a.hours)
+                    except Exception as e:
+                        t["sim"] = {"error": str(e)[:60]}
         else:
             # Holder check for the whole list would burn Helius credits: only with explicit mints.
             rows = analyze(trending_mints() + list(boosted), boosted, None, scan_wallets,

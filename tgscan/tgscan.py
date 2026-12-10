@@ -127,6 +127,8 @@ def report(t: dict, s: Seen, holders_text: str = "") -> str:
         lines.append(bot_hint(t))
     if cluster_text(t):
         lines.append(cluster_text(t))
+    if t.get("sim"):
+        lines += [x.strip() for x in mc.sim_text(t["sim"])]
     if "dev_pct" in t:
         lines.append(f"Ersteller hält {t['dev_pct']} % (Start: {t.get('dev_initial_pct', '?')} %)")
     lines.append(f"Risiko {mc.verdict(t['risk'])} {t['risk']}/100: {', '.join(t['flags']) or 'keine Flags'}")
@@ -222,6 +224,10 @@ class Checker:
             g = mc.gecko_holders(mint)
             if g:
                 t["holders"] = g["count"]
+        try:
+            t["sim"] = mc.simulate(t)
+        except Exception as e:
+            t["sim"] = {"error": str(e)[:60]}
         return t
 
     def clusters(self, t: dict) -> dict:
@@ -275,6 +281,8 @@ def summary_text(results: list[dict], tracker: Tracker, max_risk: int = 30,
             parts.append(f"Top10 {r['top10_pct']}%")
         if "BOT_TX" in r["flags"]:
             parts.append("⚠ Volumen-Bots")
+        if r.get("sim") and not r["sim"].get("error"):
+            parts.append("Chancen: " + mc.sim_verdict(r["sim"]).split(":")[0])
         if r.get("clusters"):
             parts.append("Cluster " + "+".join(f"{c['pct']}%" for c in r["clusters"][:2]))
         elif "clusters" in r:

@@ -108,6 +108,27 @@ Minuten.
 
 Mit `--no-chain` lässt du Rechte und Holder aus, mit `--no-wallets` die Wallet-Zählung.
 
+### Chancen-Check: Was wäre, wenn ich jetzt kaufe?
+
+Bei jeder Einzelprüfung rechnet memecheck durch, wie ein Kauf **jetzt** mit Stop-Loss −30 % und Ziel +100 %
+(2×) in den nächsten 24 Stunden ausgehen würde. Grundlage sind die echten 5-Minuten-Kerzen des Coins von
+GeckoTerminal (bis zu etwa 3 Tage, je nach Handel):
+
+- **Vergangenheit:** Jede vergangene Kerze wird als Einstieg genommen. Was kam zuerst, Ziel oder Stop?
+- **Simulationen:** Die nächsten Stunden werden 5.000-mal aus den eigenen Kursbewegungen des Coins neu
+  zusammengewürfelt (immer 30-Minuten-Blöcke, damit Trends zusammenbleiben).
+- **Einschätzung:** „eher günstig“ nur, wenn **beide** Methoden im Schnitt über +10 % liegen. Widersprechen
+  sie sich, steht „unklar“ da. Berührt eine Kerze Ziel und Stop, zählt der Stop.
+
+```bash
+python memecheck.py <ADRESSE> --stop 25 --target 50 --hours 12   # eigene Werte
+python memecheck.py <ADRESSE> --no-sim                            # ohne Chancen-Check
+```
+
+Das ist **Statistik aus den letzten Tagen, keine Vorhersage**. Ein Coin, der gerade gepumpt hat, sieht in der
+Simulation oft besser aus, als er ist, weil der Pump immer wieder neu gemischt wird. Ist der Coin jünger als
+etwa 6 Stunden, gibt es zu wenig Daten.
+
 ## Die Flags
 
 | Flag | Punkte | Bedeutung |
