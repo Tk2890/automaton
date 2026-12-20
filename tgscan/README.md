@@ -128,6 +128,47 @@ In `config.json`:
 
 Es reicht ein Teil des Gruppennamens, Groß- und Kleinschreibung ist egal.
 
+## Trading Desk (Übungsgeld, kauft nie)
+
+Jeder genau geprüfte Coin bekommt eine Nachricht im Stil eines Gruppenchats: sechs „Bots“, die
+in Wirklichkeit feste Regeln sind (gratis, ohne KI-Abo), besprechen ihn:
+
+| Rolle | Was sie macht |
+|---|---|
+| 🔭 Scout | in wie vielen Gruppen, von wie vielen Leuten, Alter, MCap, Liquidität |
+| 📰 Infos | Werbung (Boost), CTO, Links, Anteil des Erstellers. Ohne X- und Websuche |
+| 💬 Stimmung | Erwähnungen pro Stunde, Holder-Wachstum, Käufe/Verkäufe, echte Wallets |
+| 📊 Charts | Kursverlauf, Plan mit Einstieg, Stop -30 %, Ziel +100 %, Chancen-Check |
+| 🛡 Risiko | PASS oder FAIL nach festen Geldregeln (siehe unten) |
+| 🤨 Skeptiker | stärkstes Gegenargument, stimmt BUY, WAIT oder SKIP. Im Zweifel WAIT |
+| 🎩 Chef | BUY nur wenn Risiko PASS **und** der Skeptiker nur schwache Einwände hat |
+
+**Die Geldregeln stehen im Code, kein „Bot“ kann sie ändern:** höchstens 0,5 % des Übungskontos
+Verlust pro Trade (mit 2 % Gebühren/Slippage pro Seite gerechnet), höchstens 10 % in einem Coin,
+nie zweimal derselbe Coin, höchstens 5 offene Positionen, Liquidität mindestens 10K $,
+Chance:Risiko mindestens 2:1.
+
+Jede Entscheidung kommt ins **Übungs-Logbuch** `desk.json` (bleibt auf deinem Handy):
+
+- BUY wird mit Spielgeld (Start 1000 $) eröffnet. Alle 15 Minuten prüft tgscan anhand der
+  5-Minuten-Kerzen, ob zuerst Stop oder Ziel erreicht wurde, oder schließt nach 24 h. Du bekommst
+  dann eine Nachricht „📒 Übungstrade …“.
+- WAIT und SKIP werden genauso verfolgt („was wäre wenn“), so siehst du, ob der Skeptiker recht hatte.
+- Einmal am Tag ab 20 Uhr kommt der Logbuch-Bericht: Trefferquote, Ø Gewinn/Verlust, Erwartung pro
+  Trade, längste Verlustserie und der Vergleich mit einfach SOL halten.
+
+Logbuch jederzeit ansehen (Telegram muss dafür nicht laufen):
+
+```bash
+cd ~/automaton/tgscan
+python desk.py --update
+```
+
+Die Hürde, bevor man überhaupt an echtes Geld denkt: mindestens 50 Übungstrades, Erwartung über 0
+und besser als SOL halten. Die meisten Strategien schaffen das nicht, auch das ist eine wichtige
+Erkenntnis. Optionen: `--no-desk` (alter Bericht), `--desk-money 500` (Startbetrag, nur beim ersten
+Start), `--desk-report-hour 18`.
+
 ## Worauf du bei den Meldungen achten solltest
 
 - **Viele Gruppen, aber nur 1–2 Leute (`Pers`)?** Das ist typisch für Shilling: Einer postet denselben

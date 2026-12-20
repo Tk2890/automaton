@@ -26,6 +26,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "memecheck"))
 import memecheck as mc  # noqa: E402
+import desk  # noqa: E402
 
 B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 CANDIDATE_RE = re.compile(r"(?<![1-9A-HJ-NP-Za-km-z])[1-9A-HJ-NP-Za-km-z]{32,44}(?![1-9A-HJ-NP-Za-km-z])")
@@ -265,7 +266,7 @@ def summary_text(results: list[dict], tracker: Tracker, max_risk: int = 30,
         ok = "✅" if is_good(r, max_risk) else "❌"
         w = r.get("wallets") or {}
         parts = [
-            f"{ok} {r['symbol']}",
+            f"{ok} {r['symbol']}" + (f" Chef: {r['desk']}" if r.get("desk") else ""),
             f"Risiko {r['risk']} {','.join(r['flags']) or '-'}",
             f"Alter {mc.age(r['age_h'])}",
             f"MCap {mc.money(r['mcap'])} Liq {mc.money(r['liq'])}",
@@ -425,6 +426,7 @@ async def run(a, cfg: dict) -> None:
     tracker = Tracker(window_h=a.window, min_groups=a.min_groups)
     checker = Checker(deep=not a.fast)
     holders = HolderLog(HERE / "holders.json")
+    book = desk.Book(HERE / "desk.json", money=a.desk_money) if not a.no_desk else None
     client = make_client(cfg)
     print("Verbinde mit Telegram …", flush=True)
     await client.start()  # asks for phone number and login code on first run, in this terminal
@@ -446,6 +448,12 @@ async def run(a, cfg: dict) -> None:
         if t.get("holders"):
             holders.record(mint, t["symbol"], t["holders"])
         text = report(t, s, holders.text(mint))
+        if book is not None:
+            # the six desk "bots" discuss the coin; every decision goes into the paper logbook
+            m = await loop.run_in_executor(None, lambda: desk.meeting(
+                t, book, s, holders.growth(mint), a.max_risk))
+            t["desk"] = m["decision"]
+            text = m["text"]
         print("\n" + text, flush=True)
         if is_good(t, a.max_risk) and not a.no_send:
             await client.send_message("me", prefix + text, link_preview=False)
@@ -496,6 +504,29 @@ async def run(a, cfg: dict) -> None:
                         await client.send_message("me", text, link_preview=False)
 
     asyncio.create_task(watch_holders())
+
+    async def watch_desk():
+        """Paper trades: stop, target or time up? Plus one logbook report per day."""
+        while book is not None:
+            try:
+                for x in await loop.run_in_executor(None, book.update):
+                    text = desk.closed_text(x)
+                    print("\n" + text, flush=True)
+                    if not a.no_send:
+                        await client.send_message("me", text, link_preview=False)
+                today = time.strftime("%Y-%m-%d")
+                if book.trades and time.localtime().tm_hour >= a.desk_report_hour \
+                        and book.data.get("report_day") != today:
+                    book.data["report_day"] = today
+                    text = await loop.run_in_executor(None, lambda: desk.report(book, book.sol_change()))
+                    print("\n" + text, flush=True)
+                    if not a.no_send:
+                        await client.send_message("me", text, link_preview=False)
+            except Exception as e:
+                print(f"! Trading Desk: {type(e).__name__}: {str(e)[:100]}", flush=True)
+            await asyncio.sleep(a.recheck * 60)
+
+    asyncio.create_task(watch_desk())
     stats = {"msgs": 0}
     print(f"Holder-Wachstum der gefundenen Coins wird alle {a.recheck:g} Minuten geprüft.", flush=True)
     print(f"\nLive: warte auf Adressen, die in {a.min_groups}+ Gruppen auftauchen (Strg+C zum Beenden) …", flush=True)
@@ -543,6 +574,12 @@ def main(argv=None) -> None:
     p.add_argument("--heartbeat", type=float, default=30,
                    help="live: alle N Minuten eine Lebenszeichen-Zeile im Terminal (Standard 30)")
     p.add_argument("--no-send", action="store_true", help="nichts an „Gespeicherte Nachrichten“ schicken")
+    p.add_argument("--no-desk", action="store_true",
+                   help="ohne Trading Desk (dann wie früher der einfache Bericht pro Coin)")
+    p.add_argument("--desk-money", type=float, default=desk.RULES["money"],
+                   help="Startbetrag des Übungskontos in $ (Standard 1000, nur beim ersten Start)")
+    p.add_argument("--desk-report-hour", type=int, default=20,
+                   help="ab dieser Uhrzeit einmal am Tag den Logbuch-Bericht schicken (Standard 20)")
     a = p.parse_args(argv)
     # Telethon logs flood waits ("Sleeping for 30s ...") as warnings: show them so a pause is visible
     logging.basicConfig(level=logging.WARNING, format="  ⏳ %(message)s")

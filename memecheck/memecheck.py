@@ -164,6 +164,7 @@ def summarize(mint: str, pairs: list[dict], now_ms: float | None = None) -> dict
         "pairs": [p.get("pairAddress") for p in own if p.get("pairAddress")],
         "age_h": max(0.0, (now_ms - created) / 3.6e6),
         "mcap": num(main.get("marketCap") or main.get("fdv")),
+        "price": num(main.get("priceUsd")),
         "liq": sum(num((p.get("liquidity") or {}).get("usd")) for p in own),
         "vol1h": sum(vol(p, "h1") for p in own),
         "vol24": sum(vol(p, "h24") for p in own),
