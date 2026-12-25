@@ -164,6 +164,18 @@ cd ~/automaton/tgscan
 python desk.py --update
 ```
 
+**Dashboard:** Mit dem Abendbericht kommt auch die Datei `desk.html` in deine Saved Messages.
+Antippen, und sie öffnet sich im Browser: Kontoverlauf, „Hatte der Desk recht?“ (was WAIT und SKIP
+gebracht hätten), Verteilung der Ergebnisse, Hürde, offene Trades und das ganze Logbuch.
+Jederzeit selbst erzeugen und öffnen:
+
+```bash
+cd ~/automaton/tgscan
+python desk.py --update --html
+```
+
+Die Datei funktioniert offline und bleibt auf deinem Handy.
+
 Die Hürde, bevor man überhaupt an echtes Geld denkt: mindestens 50 Übungstrades, Erwartung über 0
 und besser als SOL halten. Die meisten Strategien schaffen das nicht, auch das ist eine wichtige
 Erkenntnis. Optionen: `--no-desk` (alter Bericht), `--desk-money 500` (Startbetrag, nur beim ersten

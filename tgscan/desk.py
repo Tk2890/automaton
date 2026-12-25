@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -436,6 +438,7 @@ def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description="Trading-Desk-Logbuch anzeigen (nur Übungsgeld)")
     ap.add_argument("--update", action="store_true", help="offene Übungstrades zuerst mit den Kursen abgleichen")
     ap.add_argument("--file", default=str(HERE / "desk.json"))
+    ap.add_argument("--html", action="store_true", help="Dashboard desk.html erzeugen und öffnen")
     a = ap.parse_args(argv)
     book = Book(Path(a.file))
     if not book.trades:
@@ -445,7 +448,22 @@ def main(argv=None) -> None:
         print("Gleiche offene Übungstrades mit den Kursen ab …", flush=True)
         for x in book.update():
             print(closed_text(x))
-    print(report(book, book.sol_change()))
+    sol = book.sol_change()
+    print(report(book, sol))
+    if a.html:
+        out = write_dashboard(book, sol)
+        print(f"Dashboard gespeichert: {out}")
+        if shutil.which("termux-open"):
+            subprocess.run(["termux-open", str(out)], check=False)
+        else:
+            print("Öffne die Datei im Browser (auf dem Handy: termux-open desk.html).")
+
+
+def write_dashboard(book: "Book", sol: float | None = None, path: Path | None = None) -> Path:
+    import dashboard
+    path = path or (book.path.parent if book.path else HERE) / "desk.html"
+    path.write_text(dashboard.build(book, sol), encoding="utf-8")
+    return path
 
 
 if __name__ == "__main__":

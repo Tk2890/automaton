@@ -140,6 +140,30 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(desk.fmt_px(1.5), "1.5000")
 
 
+class DashboardTests(unittest.TestCase):
+    def test_empty_book(self):
+        import dashboard
+        page = dashboard.build(book())
+        self.assertIn("<!DOCTYPE html>", page)
+        self.assertIn("Das Logbuch ist noch leer", page)
+        self.assertIn("Kein Finanzrat", page)
+
+    def test_with_trades(self):
+        import dashboard
+        b = book()
+        b.add(coin(price=1.0), "BUY", desk.plan(coin(price=1.0)), 10.0, now=1000)
+        b.update(now=2000, bars_of=lambda p: [(1300, 1, 2.1, 0.9, 2.0)], pause=0)
+        b.add(coin(mint=ETCH, symbol="<x>", price=1.0), "SKIP", desk.plan(coin(price=1.0)), 0.0, now=1500)
+        page = dashboard.build(b, -0.05)
+        self.assertIn("&lt;x&gt;", page)  # coin names are escaped
+        self.assertNotIn("<x>", page)
+        pts = dashboard.equity_points(b)
+        self.assertEqual(len(pts), 2)
+        self.assertGreater(pts[-1]["eq"], 1000)
+        self.assertEqual(dashboard.max_drawdown([{"eq": 100}, {"eq": 120}, {"eq": 90}]), 90 / 120 - 1)
+        self.assertEqual([h["n"] for h in dashboard.histogram([-0.34, 0.92, 5])][0], 1)
+
+
 class SummaryTests(unittest.TestCase):
     def test_summary_shows_chief(self):
         tr = tg.Tracker()

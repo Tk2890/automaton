@@ -518,10 +518,14 @@ async def run(a, cfg: dict) -> None:
                 if book.trades and time.localtime().tm_hour >= a.desk_report_hour \
                         and book.data.get("report_day") != today:
                     book.data["report_day"] = today
-                    text = await loop.run_in_executor(None, lambda: desk.report(book, book.sol_change()))
+                    sol = await loop.run_in_executor(None, book.sol_change)
+                    text = desk.report(book, sol)
                     print("\n" + text, flush=True)
+                    page = desk.write_dashboard(book, sol)
                     if not a.no_send:
                         await client.send_message("me", text, link_preview=False)
+                        # the dashboard as a file: tap it in Telegram to open it in the browser
+                        await client.send_file("me", str(page), caption="📊 Trading-Desk-Dashboard (nur Übungsgeld)")
             except Exception as e:
                 print(f"! Trading Desk: {type(e).__name__}: {str(e)[:100]}", flush=True)
             await asyncio.sleep(a.recheck * 60)
