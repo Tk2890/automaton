@@ -218,6 +218,24 @@ class PriceTests(unittest.TestCase):
         self.assertEqual(len(tries), 5)
         self.assertLess(sc.THROTTLE.next.get("example.invalid", 0), time.time() + 5)
 
+    def test_failed_day_not_asked_again_and_gives_up(self):
+        calls = []
+
+        def fetch(url):
+            calls.append(url)
+            raise sc.FetchError("HTTP 503")
+
+        pr = sc.Prices(None, fetch=fetch, log=lambda m: None)
+        day = datetime(2026, 12, 4, tzinfo=timezone.utc)
+        now = day.timestamp() + 20 * 86400
+        self.assertIsNone(pr._day("CHFJPY", day, now))
+        self.assertIsNone(pr._day("CHFJPY", day, now))
+        self.assertEqual(len(calls), 1)
+        for d in range(5, 15):
+            pr._day("EURGBP", day.replace(day=d), now)
+        self.assertTrue(pr.offline)
+        self.assertEqual(len(calls), 6)
+
     def test_hanging_download_does_not_block(self):
         import threading
         st = sc.State(sc.Path("/nonexistent/x.json"))

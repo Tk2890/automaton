@@ -191,7 +191,7 @@ def _read(url: str, timeout: float, limit: float) -> bytes:
                 raise TimeoutError("Download zu langsam")
 
 
-def http(url: str, tries: int = 8, timeout: float = 25, log=None, budget: float = 150) -> bytes | None:
+def http(url: str, tries: int = 8, timeout: float = 25, log=None, budget: float = 75) -> bytes | None:
     """GET with a per-host brake and backoff. None for 404 (no data that day).
     Gives up after `budget` seconds in total, so one bad file never blocks the run."""
     host = url.split("/")[2]
@@ -263,6 +263,8 @@ class Prices:
         self.log = log
         self.mem: dict[str, list] = {}
         self.failed: set[str] = set()
+        self.streak = 0          # downloads failed in a row
+        self.offline = False     # provider gave up on us for this run
         if cache:
             cache.mkdir(exist_ok=True)
 
@@ -274,6 +276,8 @@ class Prices:
         if f and f.exists():
             self.mem[key] = json.loads(f.read_text())
             return self.mem[key]
+        if key in self.failed:
+            return None  # already failed in this run: do not ask again for every signal
         day_ts = int(day.timestamp())
         complete = now - day_ts > 26 * 3600
         if sym in CRYPTO:
@@ -286,6 +290,9 @@ class Prices:
                 f.write_text(json.dumps(bars))
             return bars
         base = DUKA.format(s=sym, y=day.year, m=day.month - 1, d=day.day)  # Dukascopy months start at 0
+        if self.offline:
+            self.failed.add(key)
+            return None
         try:
             raw = self.fetch(base + "BID_candles_min_1.bi5") if complete else None
             bars = decode_candles(raw, day_ts) if raw else []
@@ -299,8 +306,14 @@ class Prices:
                     bars += decode_ticks(raw, day_ts + h * 3600) if raw else []
         except Exception as e:
             self.failed.add(key)
+            self.streak += 1
             self.log(f"  ! Kursdaten {sym} {day:%d.%m.%Y}: {e or type(e).__name__} (später nochmal)")
+            if self.streak >= 6 and not self.offline:
+                self.offline = True
+                self.log("  ⚠ Der Kursanbieter antwortet gerade nicht. Ich rechne mit dem, was da ist, "
+                         "und hole den Rest beim nächsten Durchlauf.")
             return None
+        self.streak = 0
         self.mem[key] = bars
         if f and complete:
             f.write_text(json.dumps(bars))
