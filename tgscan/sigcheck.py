@@ -560,14 +560,15 @@ def mixed_bars(sig: dict, hbars: list[tuple], minutes, events: list | None = Non
 def account(signals: list[dict], money: float = 1000.0, risk_pct: float = 1.0) -> dict:
     """1 % of the account risked on every signal, in the order they opened and closed."""
     done = [s for s in signals if s.get("res", {}).get("status") in DONE]
-    ev = sorted([(s["ts"], 0, s) for s in done] + [(s["res"]["exit_ts"], 1, s) for s in done],
+    # a trade can end in the very minute it opened (exit stamped at the minute start): never before its entry
+    ev = sorted([(s["ts"], 0, s) for s in done] + [(max(s["res"]["exit_ts"], s["ts"]), 1, s) for s in done],
                 key=lambda e: (e[0], e[1]))
     eq, peak, dd, stake, curve = money, money, 0.0, {}, [(signals[0]["ts"] if signals else 0, money)]
     for t, kind, s in ev:
         if kind == 0:
             stake[id(s)] = eq * risk_pct / 100
         else:
-            eq += stake.pop(id(s)) * s["res"]["r"]
+            eq += stake.pop(id(s), eq * risk_pct / 100) * s["res"]["r"]
             peak = max(peak, eq)
             dd = min(dd, eq / peak - 1)
             curve.append((t, round(eq, 2)))
@@ -798,65 +799,69 @@ async def run(a, cfg: dict) -> None:
         (HERE / "sigcheck.session").chmod(0o600)
     except OSError:
         pass
-    ch = await find_channel(client, a.channel)
-    state.data["channel"] = ch.name
-    loop = asyncio.get_running_loop()
+    try:
+        ch = await find_channel(client, a.channel)
+        state.data["channel"] = ch.name
+        loop = asyncio.get_running_loop()
 
-    async def send(text: str) -> None:
-        print("\n" + text, flush=True)
-        if not a.no_send:
-            await client.send_message("me", text, link_preview=False)
+        async def send(text: str) -> None:
+            print("\n" + text, flush=True)
+            if not a.no_send:
+                await client.send_message("me", text, link_preview=False)
 
-    print(f"Lese den Verlauf von „{ch.name}“ (ab Nachricht {state.data['last_id']}) …", flush=True)
-    n = 0
-    async for msg in client.iter_messages(ch, reverse=True, min_id=state.data["last_id"]):
-        n += 1
-        state.feed(msg.id, msg.date.timestamp(), msg.message or "",
-                   getattr(msg.reply_to, "reply_to_msg_id", None) if msg.reply_to else None)
-        if n % 500 == 0:
-            print(f"  {n} Nachrichten gelesen, {len(state.data['signals'])} Signale …", flush=True)
-    state.save()
-    print(f"{n} neue Nachrichten, {len(state.data['signals'])} Signale insgesamt. Prüfe die Kurse "
-          f"(beim ersten Mal dauert das, danach ist alles im Cache) …", flush=True)
-    await loop.run_in_executor(None, lambda: state.evaluate(prices, only_open=not a.recheck,
-                                                            log=lambda m: print(m, flush=True)))
-    text = summary(state.data, a.money, a.risk)
-    write_csv(state.data, HERE / "sigcheck.csv")
-    (HERE / "sigcheck.txt").write_text(text + "\n", encoding="utf-8")
-    await send(text)
-    print(f"Details pro Signal: {HERE / 'sigcheck.csv'}", flush=True)
-    if a.once:
-        await client.disconnect()
-        return
-
-    @client.on(events.NewMessage(chats=ch))
-    async def on_msg(ev):
-        m = ev.message
-        s = state.feed(m.id, m.date.timestamp(), m.message or "",
-                       getattr(m.reply_to, "reply_to_msg_id", None) if m.reply_to else None)
+        print(f"Lese den Verlauf von „{ch.name}“ (ab Nachricht {state.data['last_id']}) …", flush=True)
+        n = 0
+        async for msg in client.iter_messages(ch, reverse=True, min_id=state.data["last_id"]):
+            n += 1
+            state.feed(msg.id, msg.date.timestamp(), msg.message or "",
+                       getattr(msg.reply_to, "reply_to_msg_id", None) if msg.reply_to else None)
+            if n % 500 == 0:
+                print(f"  {n} Nachrichten gelesen, {len(state.data['signals'])} Signale …", flush=True)
         state.save()
-        if s:
-            await send(signal_text(s))
+        print(f"{n} neue Nachrichten, {len(state.data['signals'])} Signale insgesamt. Prüfe die Kurse "
+              f"(beim ersten Mal dauert das, danach ist alles im Cache) …", flush=True)
+        if not a.report_only:
+            await loop.run_in_executor(None, lambda: state.evaluate(prices, only_open=not a.recheck,
+                                                                    log=lambda m: print(m, flush=True)))
+        text = summary(state.data, a.money, a.risk)
+        write_csv(state.data, HERE / "sigcheck.csv")
+        (HERE / "sigcheck.txt").write_text(text + "\n", encoding="utf-8")
+        await send(text)
+        print(f"Details pro Signal: {HERE / 'sigcheck.csv'}", flush=True)
+        if a.once:
+            await client.disconnect()
+            return
 
-    async def watch():
-        while True:
-            await asyncio.sleep(a.recheck_min * 60)
-            try:
-                for s in await loop.run_in_executor(None, lambda: state.evaluate(prices, log=lambda m: None)):
-                    await send(result_text(s))
-                today = time.strftime("%Y-%m-%d")
-                if time.localtime().tm_hour >= a.report_hour and state.data.get("report_day") != today:
-                    state.data["report_day"] = today
-                    state.save()
-                    write_csv(state.data, HERE / "sigcheck.csv")
-                    await send(summary(state.data, a.money, a.risk))
-            except Exception as e:
-                print(f"! {type(e).__name__}: {str(e)[:100]}", flush=True)
+        @client.on(events.NewMessage(chats=ch))
+        async def on_msg(ev):
+            m = ev.message
+            s = state.feed(m.id, m.date.timestamp(), m.message or "",
+                           getattr(m.reply_to, "reply_to_msg_id", None) if m.reply_to else None)
+            state.save()
+            if s:
+                await send(signal_text(s))
 
-    asyncio.create_task(watch())
-    print(f"\nLive: neue Signale werden sofort als Übungstrade gestartet, alle {a.recheck_min:g} Min. "
-          f"geprüft (Strg+C zum Beenden) …", flush=True)
-    await client.run_until_disconnected()
+        async def watch():
+            while True:
+                await asyncio.sleep(a.recheck_min * 60)
+                try:
+                    for s in await loop.run_in_executor(None, lambda: state.evaluate(prices, log=lambda m: None)):
+                        await send(result_text(s))
+                    today = time.strftime("%Y-%m-%d")
+                    if time.localtime().tm_hour >= a.report_hour and state.data.get("report_day") != today:
+                        state.data["report_day"] = today
+                        state.save()
+                        write_csv(state.data, HERE / "sigcheck.csv")
+                        await send(summary(state.data, a.money, a.risk))
+                except Exception as e:
+                    print(f"! {type(e).__name__}: {str(e)[:100]}", flush=True)
+
+        asyncio.create_task(watch())
+        print(f"\nLive: neue Signale werden sofort als Übungstrade gestartet, alle {a.recheck_min:g} Min. "
+              f"geprüft (Strg+C zum Beenden) …", flush=True)
+        await client.run_until_disconnected()
+    finally:
+        await client.disconnect()
 
 
 def main(argv=None) -> None:
@@ -868,6 +873,8 @@ def main(argv=None) -> None:
     p.add_argument("--risk", type=float, default=1.0, help="Risiko pro Signal in %% (Standard 1)")
     p.add_argument("--recheck-min", type=float, default=15, help="live: offene Trades alle N Minuten prüfen")
     p.add_argument("--report-hour", type=int, default=20, help="live: Tagesbericht ab dieser Uhrzeit")
+    p.add_argument("--report-only", action="store_true",
+                   help="nur den Bericht aus den gespeicherten Ergebnissen, keine Kurse laden")
     p.add_argument("--no-send", action="store_true", help="nichts an „Gespeicherte Nachrichten“ schicken")
     a = p.parse_args(argv)
     sys.path.insert(0, str(HERE))

@@ -218,6 +218,12 @@ class PriceTests(unittest.TestCase):
         self.assertEqual(len(tries), 5)
         self.assertLess(sc.THROTTLE.next.get("example.invalid", 0), time.time() + 5)
 
+    def test_account_exit_in_entry_minute(self):
+        sigs = [{"ts": T0 + 30, "res": {"status": "stop", "r": -1.0, "exit_ts": T0}},
+                {"ts": T0 + 90, "res": {"status": "target", "r": 2.0, "exit_ts": T0 + 600}}]
+        acc = sc.account(sigs, 1000, 1)
+        self.assertAlmostEqual(acc["end"], 1000 - 10 + 990 * 0.02, places=6)
+
     def test_failed_day_not_asked_again_and_gives_up(self):
         calls = []
 
