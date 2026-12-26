@@ -181,6 +181,49 @@ und besser als SOL halten. Die meisten Strategien schaffen das nicht, auch das i
 Erkenntnis. Optionen: `--no-desk` (alter Bericht), `--desk-money 500` (Startbetrag, nur beim ersten
 Start), `--desk-report-hour 18`.
 
+## Signal-Check: wie gut ist ein Signal-Kanal wirklich?
+
+`sigcheck.py` liest alle Signale eines Kanals, in dem du bist, zum Beispiel
+
+```
+Sell NOW XAUUSD @ 3783
+SL @ 3848
+TP @ 3629
+```
+
+und prüft jedes gegen die **echten Minutenkurse** (Dukascopy, für die letzten Stunden Yahoo
+Finance). Gerechnet wird nicht mit den Erfolgsmeldungen des Kanals, sondern mit den echten Kursen:
+
+- Einstieg zum echten Kurs der Minute, in der das Signal kam, mit Spread
+- was zuerst kam: SL oder TP. Berühren beide dieselbe Minute, zählt der SL
+- wie weit der Trade vorher ins Plus und ins Minus gelaufen ist (in R und Pips)
+- „close“ oder „SL auf Einstieg“ vom Kanal werden zur richtigen Zeit übernommen
+- „Lot verdoppelt“ wird gezählt, aber nicht mitgerechnet
+- Ergebnis in R (1 R = geplantes Risiko bis zum SL) und als Rechnung: was wäre aus 1000 $ mit 1 %
+  Risiko pro Signal seit dem ersten Signal geworden, mit größtem Rückgang und längster Verlustserie
+- Vergleich: wie viele Stops hat der Kanal selbst zugegeben, wie oft „TP hit“ gemeldet
+
+Danach läuft es **live** weiter: Jedes neue Signal wird sofort als Übungstrade gestartet, du bekommst
+eine Nachricht in deine Saved Messages, später eine zweite mit dem Ergebnis, und einmal am Tag ab
+20 Uhr den Gesamtbericht.
+
+Starten, in einer **eigenen** Termux-Sitzung (tgscan kann weiterlaufen):
+
+```bash
+cd ~/automaton && git pull
+cd tgscan && python sigcheck.py FEROFX
+```
+
+Beim ersten Mal fragt es nach Telefonnummer und Login-Code (wie bei tgscan), weil es einen eigenen
+Login benutzt. Der Code kommt in Telegram, eingeben nur hier im Terminal, niemandem schicken.
+Das erste Auswerten des Verlaufs dauert ein paar Minuten (Kursdaten werden geladen und gespeichert),
+danach geht es schnell. Ergebnisse: `sigcheck.txt`, Details pro Signal in `sigcheck.csv`.
+
+Optionen: `--once` (nur Verlauf), `--risk 2`, `--money 5000`, `--recheck` (alles neu rechnen).
+
+Grenzen: Gelöschte oder nachträglich geänderte Signale sieht das Skript nicht, Kommissionen sind
+nicht eingerechnet, Signale nur als Bild kann es nicht lesen.
+
 ## Worauf du bei den Meldungen achten solltest
 
 - **Viele Gruppen, aber nur 1–2 Leute (`Pers`)?** Das ist typisch für Shilling: Einer postet denselben

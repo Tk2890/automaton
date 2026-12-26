@@ -342,12 +342,12 @@ def chat_allowed(title: str, cfg: dict) -> bool:
     return not any(x in t for x in ignore)
 
 
-def make_client(cfg: dict):
+def make_client(cfg: dict, name: str = "tgscan"):
     try:
         from telethon import TelegramClient
     except ImportError:
         sys.exit("Telethon fehlt: pip install telethon")
-    session = str(HERE / "tgscan")
+    session = str(HERE / name)
     # keep reconnecting forever (phone sleep, Wi-Fi <-> mobile data) instead of giving up after 5 tries
     client = TelegramClient(session, cfg["api_id"], cfg["api_hash"],
                             connection_retries=None, retry_delay=10, auto_reconnect=True)
