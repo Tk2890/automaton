@@ -1,5 +1,6 @@
 import lzma
 import struct
+import time
 import unittest
 from datetime import datetime, timezone
 
@@ -113,6 +114,25 @@ class StateTests(unittest.TestCase):
         self.assertIn("Lot verdoppelt", text)
         self.assertIn("1'000 $ → 1'007 $", text)
         self.assertIn("Kein Finanzrat", text)
+
+
+class EvaluateTests(unittest.TestCase):
+    def test_stops_loading_when_decided(self):
+        st = sc.State(sc.Path("/nonexistent/x.json"))
+        st.save = lambda: None
+        st.feed(1, T0, "Buy NOW BTCUSD @ 100\nSL @ 95\nTP @ 120", None)
+        st.feed(2, time.time() - 3600, "Buy NOW BTCUSD @ 100\nSL @ 50\nTP @ 200", None)
+        calls = []
+
+        class FakePrices:
+            def bars(self, sym, start, end, ref):
+                calls.append((start, end))
+                return [(int(start) // 60 * 60, 100, 125, 99, 121)], "test"
+
+        closed = st.evaluate(FakePrices(), log=lambda m: None, workers=2)
+        self.assertEqual([s["id"] for s in closed], [1])
+        self.assertEqual(sum(1 for c in calls if c[0] == T0), 1)  # decided in the first window
+        self.assertEqual(st.data["signals"]["2"]["res"]["status"], "target")
 
 
 def candle_file(rows):

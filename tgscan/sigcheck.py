@@ -275,7 +275,8 @@ class Prices:
         out = [(b[0], b[1] / d, b[2] / d, b[3] / d, b[4] / d) for b in raw if start - 60 <= b[0] <= end]
         sources = ["Dukascopy"] if out else []
         last = out[-1][0] if out else start
-        if missing or not out or (end - last > 3 * 3600 and end - start > 3 * 3600):
+        recent = time.time() - end < 2 * 86400  # Yahoo only fills the newest hours (Dukascopy lags a bit)
+        if missing or not out or (recent and end - last > 3 * 3600 and end - start > 3 * 3600):
             try:
                 y = self.yahoo(sym, last, end)
             except Exception as e:
@@ -511,22 +512,44 @@ class State:
             target["claims"].append(pips.group(1).replace(" ", "") + "pips")
         return None
 
-    def evaluate(self, prices: Prices, only_open: bool = True, log=print) -> list[dict]:
-        """Simulate signals; returns those that closed during this call."""
+    def evaluate(self, prices: Prices, only_open: bool = True, log=print, workers: int = 4) -> list[dict]:
+        """Simulate signals; returns those that closed during this call.
+
+        Prices are loaded in growing windows (1, 3, 7, 15, 30 days) and the window stops growing as soon
+        as SL or TP is hit, so a trade that ends after 4 hours costs 1 day of data, not 30.
+        Several signals are checked at once, progress is saved every 25 signals.
+        """
+        from concurrent.futures import ThreadPoolExecutor, as_completed
         closed = []
-        todo = [s for s in self.data["signals"].values()
-                if not only_open or s.get("res", {}).get("status") not in DONE]
-        for i, s in enumerate(sorted(todo, key=lambda s: s["ts"]), 1):
-            if len(todo) > 5:
-                log(f"  [{i}/{len(todo)}] {s['side']} {s['symbol']} vom "
-                    f"{time.strftime('%d.%m.%Y', time.localtime(s['ts']))}")
-            end = min(time.time(), s["ts"] + 30 * 86400 + 3600)
-            bars, src = prices.bars(s["symbol"], s["ts"], end, s["said"])
-            was = s.get("res", {}).get("status")
-            s["res"] = simulate(s, bars, s["events"])
-            s["source"] = src
-            if s["res"]["status"] in DONE and was not in DONE:
-                closed.append(s)
+        todo = sorted((s for s in self.data["signals"].values()
+                       if not only_open or s.get("res", {}).get("status") not in DONE), key=lambda s: s["ts"])
+
+        def one(s):
+            now = time.time()
+            res, src = {"status": "nodata"}, "keine"
+            for days in (1, 3, 7, 15, 30):
+                end = min(now, s["ts"] + days * 86400 + 3600)
+                bars, src = prices.bars(s["symbol"], s["ts"], end, s["said"])
+                res = simulate(s, bars, s["events"], now=now)
+                if res["status"] in DONE or end >= now:
+                    break
+            return s, res, src
+
+        t0 = time.time()
+        with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+            futs = [pool.submit(one, s) for s in todo]
+            for i, f in enumerate(as_completed(futs), 1):
+                s, res, src = f.result()
+                was = s.get("res", {}).get("status")
+                s["res"], s["source"] = res, src
+                if res["status"] in DONE and was not in DONE:
+                    closed.append(s)
+                if len(todo) > 5 and (i % 10 == 0 or i == len(todo)):
+                    left = (time.time() - t0) / i * (len(todo) - i)
+                    log(f"  {i}/{len(todo)} Signale geprüft"
+                        + (f", noch ca. {left / 60:.0f} Min." if i < len(todo) else ""))
+                if i % 25 == 0:
+                    self.save()
         self.save()
         return closed
 
