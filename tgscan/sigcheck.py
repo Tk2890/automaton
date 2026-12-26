@@ -35,7 +35,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-UA = {"User-Agent": "Mozilla/5.0 (Linux; Android) sigcheck"}
+UA = {"User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/131.0 Mobile Safari/537.36", "Accept": "*/*"}
 
 # ------------------------------------------------------------------ parsing
 
@@ -143,22 +144,61 @@ DUKA = "https://datafeed.dukascopy.com/datafeed/{s}/{y:04d}/{m:02d}/{d:02d}/"
 YAHOO = "https://query1.finance.yahoo.com/v8/finance/chart/{s}?interval={iv}&period1={a}&period2={b}"
 
 
-def http(url: str, tries: int = 5, timeout: float = 40) -> bytes | None:
-    """GET with backoff. None for 404 (no data that day)."""
+class Throttle:
+    """One shared brake per host: a short gap between requests, and a pause for everyone after a block."""
+
+    def __init__(self, gap: float = 0.5):
+        import threading
+        self.gap = gap
+        self.lock = threading.Lock()
+        self.next: dict[str, float] = {}
+
+    def wait(self, host: str) -> None:
+        while True:
+            with self.lock:
+                now = time.time()
+                at = self.next.get(host, 0.0)
+                if now >= at:
+                    self.next[host] = now + self.gap
+                    return
+            time.sleep(min(5.0, at - now))
+
+    def block(self, host: str, seconds: float) -> None:
+        with self.lock:
+            self.next[host] = max(self.next.get(host, 0.0), time.time() + seconds)
+
+
+THROTTLE = Throttle()
+
+
+class FetchError(Exception):
+    pass
+
+
+def http(url: str, tries: int = 8, timeout: float = 40, log=None) -> bytes | None:
+    """GET with a per-host brake and backoff. None for 404 (no data that day)."""
+    host = url.split("/")[2]
+    last = ""
     for i in range(tries):
+        THROTTLE.wait(host)
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout) as r:
                 return r.read()
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 return None
-            if i == tries - 1:
-                raise
-        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError):
-            if i == tries - 1:
-                raise
+            last = f"HTTP {e.code}"
+            if e.code in (429, 503, 403):
+                # blocked for asking too often: everybody waits, longer each time
+                wait = float(e.headers.get("Retry-After") or 0) or min(300, 30 * (i + 1))
+                THROTTLE.block(host, wait)
+                if log and i in (0, 3):
+                    log(f"  ⏳ {host} bremst ({last}), warte {wait:.0f} s …")
+                continue
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
+            last = type(e).__name__
         time.sleep(min(60, 3 * 2 ** i))
-    return None
+    raise FetchError(last or "keine Antwort")
 
 
 def decode_candles(raw: bytes, day_ts: int) -> list[list[int]]:
@@ -193,9 +233,9 @@ def decode_ticks(raw: bytes, hour_ts: int) -> list[list[int]]:
 class Prices:
     """1-minute BID candles: Dukascopy with a disk cache, Yahoo fallback for recent gaps."""
 
-    def __init__(self, cache: Path | None = None, fetch=http, log=print):
+    def __init__(self, cache: Path | None = None, fetch=None, log=print):
         self.cache = cache
-        self.fetch = fetch
+        self.fetch = fetch or (lambda url: http(url, log=log))
         self.log = log
         self.mem: dict[str, list] = {}
         self.failed: set[str] = set()
@@ -226,7 +266,7 @@ class Prices:
                     bars += decode_ticks(raw, day_ts + h * 3600) if raw else []
         except Exception as e:
             self.failed.add(key)
-            self.log(f"  ! Kursdaten {sym} {day:%d.%m.%Y}: {type(e).__name__}")
+            self.log(f"  ! Kursdaten {sym} {day:%d.%m.%Y}: {e or type(e).__name__} (später nochmal)")
             return None
         self.mem[key] = bars
         if f and complete:
@@ -280,7 +320,7 @@ class Prices:
             try:
                 y = self.yahoo(sym, last, end)
             except Exception as e:
-                self.log(f"  ! Yahoo {sym}: {type(e).__name__}")
+                self.log(f"  ! Yahoo {sym}: {e or type(e).__name__}")
                 y = []
             if y:
                 # futures (gold) trade a few $ away from spot: shift them onto the Dukascopy/signal level
@@ -512,7 +552,7 @@ class State:
             target["claims"].append(pips.group(1).replace(" ", "") + "pips")
         return None
 
-    def evaluate(self, prices: Prices, only_open: bool = True, log=print, workers: int = 4) -> list[dict]:
+    def evaluate(self, prices: Prices, only_open: bool = True, log=print, workers: int = 2) -> list[dict]:
         """Simulate signals; returns those that closed during this call.
 
         Prices are loaded in growing windows (1, 3, 7, 15, 30 days) and the window stops growing as soon
@@ -665,7 +705,10 @@ def main(argv=None) -> None:
             if a.once:
                 return
         except KeyboardInterrupt:
-            return
+            # do not wait for running downloads: progress is saved every 25 signals, prices are cached
+            print("\nBeendet. Beim nächsten Start geht es dort weiter.", flush=True)
+            import os
+            os._exit(0)
         except SystemExit:
             raise
         except Exception as e:
