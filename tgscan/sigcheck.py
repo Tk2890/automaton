@@ -177,15 +177,32 @@ class FetchError(Exception):
     pass
 
 
-def http(url: str, tries: int = 8, timeout: float = 40, log=None) -> bytes | None:
-    """GET with a per-host brake and backoff. None for 404 (no data that day)."""
+def _read(url: str, timeout: float, limit: float) -> bytes:
+    """urlopen with a hard limit on the whole download (a server that drips bytes cannot hang us)."""
+    t0 = time.time()
+    with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout) as r:
+        out = bytearray()
+        while True:
+            chunk = r.read(65536)
+            if not chunk:
+                return bytes(out)
+            out += chunk
+            if time.time() - t0 > limit:
+                raise TimeoutError("Download zu langsam")
+
+
+def http(url: str, tries: int = 8, timeout: float = 25, log=None, budget: float = 150) -> bytes | None:
+    """GET with a per-host brake and backoff. None for 404 (no data that day).
+    Gives up after `budget` seconds in total, so one bad file never blocks the run."""
     host = url.split("/")[2]
     last = ""
+    t_start = time.time()
     for i in range(tries):
+        if time.time() - t_start > budget:
+            break
         THROTTLE.wait(host)
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout) as r:
-                return r.read()
+            return _read(url, timeout, limit=2 * timeout)
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 return None
@@ -672,7 +689,7 @@ class State:
             target["claims"].append(pips.group(1).replace(" ", "") + "pips")
         return None
 
-    def evaluate(self, prices: Prices, only_open: bool = True, log=print, workers: int = 2) -> list[dict]:
+    def evaluate(self, prices: Prices, only_open: bool = True, log=print, workers: int = 2, stall: float = 480) -> list[dict]:
         """Simulate signals; returns those that closed during this call.
 
         Prices are loaded in growing windows (1, 3, 7, 15, 30 days) and the window stops growing as soon
@@ -706,11 +723,27 @@ class State:
                     break
             return s, res, src
 
+        from concurrent.futures import wait, FIRST_COMPLETED
         t0 = time.time()
-        with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-            futs = [pool.submit(one, s) for s in todo]
-            for i, f in enumerate(as_completed(futs), 1):
-                s, res, src = f.result()
+        pool = ThreadPoolExecutor(max_workers=max(1, workers))
+        pending = {pool.submit(one, s) for s in todo}
+        i = 0
+        while pending:
+            done, pending = wait(pending, timeout=stall, return_when=FIRST_COMPLETED)
+            if not done:
+                # nothing finished for a long time: a download hangs. Keep what we have, the rest next time.
+                log(f"  ⚠ Seit {stall / 60:.0f} Min. kein Fortschritt – {len(pending)} Signale beim "
+                    f"nächsten Durchlauf.")
+                for f in pending:
+                    f.cancel()
+                break
+            for f in done:
+                i += 1
+                try:
+                    s, res, src = f.result()
+                except Exception as e:
+                    log(f"  ! Fehler bei einem Signal: {e}")
+                    continue
                 was = s.get("res", {}).get("status")
                 s["res"], s["source"] = res, src
                 if res["status"] in DONE and was not in DONE:
@@ -721,6 +754,7 @@ class State:
                         + (f", noch ca. {left / 60:.0f} Min." if i < len(todo) else ""))
                 if i % 25 == 0:
                     self.save()
+        pool.shutdown(wait=False, cancel_futures=True)
         self.save()
         return closed
 
@@ -834,7 +868,9 @@ def main(argv=None) -> None:
         try:
             asyncio.run(run(a, cfg))
             if a.once:
-                return
+                import os
+                sys.stdout.flush()
+                os._exit(0)  # do not wait for a hanging download thread
         except KeyboardInterrupt:
             # do not wait for running downloads: progress is saved every 25 signals, prices are cached
             print("\nBeendet. Beim nächsten Start geht es dort weiter.", flush=True)
@@ -847,7 +883,8 @@ def main(argv=None) -> None:
                 sys.exit("sigcheck läuft schon. Beende es dort mit Strg+C oder:  pkill -f sigcheck.py")
             print(f"[{time.strftime('%H:%M')}] Fehler: {type(e).__name__}: {str(e)[:120]}", flush=True)
             if a.once:
-                return
+                import os
+                os._exit(1)
         restarts += 1
         wait = min(300, 30 * restarts)
         print(f"Starte in {wait} s neu …", flush=True)

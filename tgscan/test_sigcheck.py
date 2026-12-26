@@ -218,6 +218,29 @@ class PriceTests(unittest.TestCase):
         self.assertEqual(len(tries), 5)
         self.assertLess(sc.THROTTLE.next.get("example.invalid", 0), time.time() + 5)
 
+    def test_hanging_download_does_not_block(self):
+        import threading
+        st = sc.State(sc.Path("/nonexistent/x.json"))
+        st.save = lambda: None
+        st.feed(1, T0, "Buy NOW BTCUSD @ 100\nSL @ 95\nTP @ 120", None)
+        st.feed(2, T0 + 60, "Buy NOW EURUSD @ 1.1\nSL @ 1.09\nTP @ 1.12", None)
+        gate = threading.Event()
+
+        class P:
+            def hours(self, sym, start, end, ref):
+                return [], start
+
+            def bars(self, sym, start, end, ref):
+                if sym == "EURUSD":
+                    gate.wait(5)  # hangs
+                return [(int(start) // 60 * 60, 100, 125, 99, 121)], "test"
+
+        t = time.time()
+        closed = st.evaluate(P(), log=lambda m: None, workers=2, stall=0.5)
+        gate.set()
+        self.assertLess(time.time() - t, 3)
+        self.assertEqual([s["id"] for s in closed], [1])
+
     def test_mixed_bars_minutes_only_where_needed(self):
         sig = {"symbol": "XAUUSD", "side": "BUY", "said": 2000.0, "sl": 1990.0, "tps": [2020.0],
                "ts": T0 + 600}
