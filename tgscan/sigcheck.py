@@ -140,6 +140,8 @@ def yahoo_sym(sym: str) -> str:
 
 # ------------------------------------------------------------------ prices
 
+CRYPTO = {"BTCUSD": "BTCUSDT", "ETHUSD": "ETHUSDT", "SOLUSD": "SOLUSDT", "XRPUSD": "XRPUSDT", "BTCUSDT": "BTCUSDT"}
+BINANCE = ["https://data-api.binance.vision/api/v3/klines", "https://api.binance.com/api/v3/klines"]
 DUKA = "https://datafeed.dukascopy.com/datafeed/{s}/{y:04d}/{m:02d}/{d:02d}/"
 YAHOO = "https://query1.finance.yahoo.com/v8/finance/chart/{s}?interval={iv}&period1={a}&period2={b}"
 
@@ -188,7 +190,9 @@ def http(url: str, tries: int = 8, timeout: float = 40, log=None) -> bytes | Non
             if e.code == 404:
                 return None
             last = f"HTTP {e.code}"
-            if e.code in (429, 503, 403):
+            if e.code >= 500 and i >= 2:
+                break  # the server has no file for this (Dukascopy answers 503 for some symbols)
+            if e.code in (429, 403):
                 # blocked for asking too often: everybody waits, longer each time
                 wait = float(e.headers.get("Retry-After") or 0) or min(300, 30 * (i + 1))
                 THROTTLE.block(host, wait)
@@ -251,8 +255,17 @@ class Prices:
             self.mem[key] = json.loads(f.read_text())
             return self.mem[key]
         day_ts = int(day.timestamp())
-        base = DUKA.format(s=sym, y=day.year, m=day.month - 1, d=day.day)  # Dukascopy months start at 0
         complete = now - day_ts > 26 * 3600
+        if sym in CRYPTO:
+            bars = self._binance_day(CRYPTO[sym], day_ts, now)
+            if bars is None:
+                self.failed.add(key)
+                return None
+            self.mem[key] = bars
+            if f and now - day_ts > 86400 + 600:
+                f.write_text(json.dumps(bars))
+            return bars
+        base = DUKA.format(s=sym, y=day.year, m=day.month - 1, d=day.day)  # Dukascopy months start at 0
         try:
             raw = self.fetch(base + "BID_candles_min_1.bi5") if complete else None
             bars = decode_candles(raw, day_ts) if raw else []
@@ -271,6 +284,28 @@ class Prices:
         self.mem[key] = bars
         if f and complete:
             f.write_text(json.dumps(bars))
+        return bars
+
+    def _binance_day(self, pair: str, day_ts: int, now: float) -> list | None:
+        """Crypto: Binance 1-minute candles (public market data, close to real time)."""
+        bars: list = []
+        t, end = day_ts * 1000, min(day_ts + 86400, int(now)) * 1000
+        while t < end:
+            raw = None
+            for base in BINANCE:
+                try:
+                    raw = self.fetch(f"{base}?symbol={pair}&interval=1m&startTime={t}&endTime={end - 1}&limit=1000")
+                    break
+                except Exception as e:
+                    err = e
+            if raw is None:
+                self.log(f"  ! Binance {pair}: {err or type(err).__name__} (später nochmal)")
+                return None
+            rows = json.loads(raw)
+            if not rows:
+                break
+            bars += [[int(r[0]) // 1000, float(r[1]), float(r[2]), float(r[3]), float(r[4])] for r in rows]
+            t = int(rows[-1][0]) + 60000
         return bars
 
     @staticmethod

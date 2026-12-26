@@ -178,6 +178,43 @@ class PriceTests(unittest.TestCase):
         out, _ = pr.bars("EURUSD", day, day + 3 * 86400, 1.0)
         self.assertEqual([b[0] for b in out], [int(day)])  # nothing from the 9th, after the hole
 
+    def test_crypto_from_binance(self):
+        import json as _j
+        calls = []
+        day = int(datetime(2026, 1, 8, tzinfo=timezone.utc).timestamp())
+
+        def fetch(url):
+            calls.append(url)
+            start = int(url.split("startTime=")[1].split("&")[0]) // 1000
+            n = min(1000, (day + 86400 - start) // 60)
+            return _j.dumps([[(start + 60 * i) * 1000, "47760.0", "47800.5", "47700.0", "47750.0", "1"]
+                             for i in range(n)]).encode()
+
+        pr = sc.Prices(None, fetch=fetch, log=lambda m: None)
+        out, src = pr.bars("BTCUSD", day, day + 86400 - 60, 47760)
+        self.assertEqual(len(out), 1440)
+        self.assertEqual(len(calls), 2)  # 1000 + 440 minutes
+        self.assertIn("symbol=BTCUSDT", calls[0])
+        self.assertEqual(out[0][1:], (47760.0, 47800.5, 47700.0, 47750.0))
+
+    def test_503_is_not_a_global_block(self):
+        import urllib.error
+        tries = []
+
+        def boom(req, timeout):
+            tries.append(1)
+            raise urllib.error.HTTPError(req.full_url, 503, "x", {}, None)
+
+        old, sc.urllib.request.urlopen = sc.urllib.request.urlopen, boom
+        old_sleep, sc.time.sleep = sc.time.sleep, lambda s: None
+        try:
+            with self.assertRaises(sc.FetchError):
+                sc.http("https://example.invalid/x")
+        finally:
+            sc.urllib.request.urlopen, sc.time.sleep = old, old_sleep
+        self.assertEqual(len(tries), 3)
+        self.assertLess(sc.THROTTLE.next.get("example.invalid", 0), time.time() + 5)
+
     def test_ticks_to_minutes(self):
         raw = b"".join(struct.pack(">3i2f", ms, 0, bid, 1.0, 1.0)
                        for ms, bid in [(0, 100), (30000, 105), (59000, 99), (61000, 101)])

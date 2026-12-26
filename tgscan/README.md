@@ -191,7 +191,7 @@ SL @ 3848
 TP @ 3629
 ```
 
-und prüft jedes gegen die **echten Minutenkurse** (Dukascopy, für die letzten Stunden Yahoo
+und prüft jedes gegen die **echten Minutenkurse** (Dukascopy, BTC/ETH von Binance, für die letzten Stunden Yahoo
 Finance). Gerechnet wird nicht mit den Erfolgsmeldungen des Kanals, sondern mit den echten Kursen:
 
 - Einstieg zum echten Kurs der Minute, in der das Signal kam, mit Spread
