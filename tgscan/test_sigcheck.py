@@ -132,7 +132,7 @@ class EvaluateTests(unittest.TestCase):
         closed = st.evaluate(FakePrices(), log=lambda m: None, workers=2)
         self.assertEqual([s["id"] for s in closed], [1])
         self.assertEqual(sum(1 for c in calls if c[0] == T0), 1)  # decided in the first window
-        self.assertEqual(st.data["signals"]["2"]["res"]["status"], "target")
+        self.assertEqual(st.data["signals"]["2"]["res"]["status"], "open")  # TP 200 not reached
 
 
 def candle_file(rows):
