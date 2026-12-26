@@ -129,6 +129,9 @@ class EvaluateTests(unittest.TestCase):
                 calls.append((start, end))
                 return [(int(start) // 60 * 60, 100, 125, 99, 121)], "test"
 
+            def hours(self, sym, start, end, ref):
+                return [], start
+
         closed = st.evaluate(FakePrices(), log=lambda m: None, workers=2)
         self.assertEqual([s["id"] for s in closed], [1])
         self.assertEqual(sum(1 for c in calls if c[0] == T0), 1)  # decided in the first window
@@ -212,8 +215,27 @@ class PriceTests(unittest.TestCase):
                 sc.http("https://example.invalid/x")
         finally:
             sc.urllib.request.urlopen, sc.time.sleep = old, old_sleep
-        self.assertEqual(len(tries), 3)
+        self.assertEqual(len(tries), 5)
         self.assertLess(sc.THROTTLE.next.get("example.invalid", 0), time.time() + 5)
+
+    def test_mixed_bars_minutes_only_where_needed(self):
+        sig = {"symbol": "XAUUSD", "side": "BUY", "said": 2000.0, "sl": 1990.0, "tps": [2020.0],
+               "ts": T0 + 600}
+        h0 = T0 // 3600 * 3600
+        hb = [(h0, 1999, 2003, 1998, 2001),            # signal hour: no level touched
+              (h0 + 3600, 2001, 2005, 1995, 2004),     # nothing
+              (h0 + 7200, 2004, 2025, 1985, 2010)]     # both SL and TP -> minutes decide
+        asked = []
+
+        def minutes(a, b):
+            asked.append(a)
+            return [(a, 2004, 2004, 1985, 1986)]  # SL first
+
+        bars = mixed_bars = sc.mixed_bars(sig, hb, minutes, [])
+        self.assertEqual(asked, [h0 + 7200])
+        self.assertEqual(bars[0][1], 2000.0)
+        res = sc.simulate(sig, bars, [], now=h0 + 4 * 3600, spread=0)
+        self.assertEqual(res["status"], "stop")
 
     def test_ticks_to_minutes(self):
         raw = b"".join(struct.pack(">3i2f", ms, 0, bid, 1.0, 1.0)

@@ -190,8 +190,11 @@ def http(url: str, tries: int = 8, timeout: float = 40, log=None) -> bytes | Non
             if e.code == 404:
                 return None
             last = f"HTTP {e.code}"
-            if e.code >= 500 and i >= 2:
-                break  # the server has no file for this (Dukascopy answers 503 for some symbols)
+            if e.code >= 500:
+                if i >= 4:
+                    break  # Dukascopy answers 503 now and then (and always for a few symbols)
+                time.sleep(2 * 2 ** i)
+                continue
             if e.code in (429, 403):
                 # blocked for asking too often: everybody waits, longer each time
                 wait = float(e.headers.get("Retry-After") or 0) or min(300, 30 * (i + 1))
@@ -286,6 +289,48 @@ class Prices:
             f.write_text(json.dumps(bars))
         return bars
 
+    def _month(self, sym: str, y: int, m: int) -> list[list[int]] | None:
+        """Dukascopy hourly candles of one finished month (one small file instead of ~30 day files)."""
+        key = f"{sym}_{y:04d}{m:02d}_h1"
+        if key in self.mem:
+            return self.mem[key]
+        f = self.cache / f"{key}.json" if self.cache else None
+        if f and f.exists():
+            self.mem[key] = json.loads(f.read_text())
+            return self.mem[key]
+        mts = int(datetime(y, m, 1, tzinfo=timezone.utc).timestamp())
+        try:
+            raw = self.fetch(f"https://datafeed.dukascopy.com/datafeed/{sym}/{y:04d}/{m - 1:02d}/BID_candles_hour_1.bi5")
+        except Exception as e:
+            self.log(f"  ! Stundenkurse {sym} {m:02d}.{y}: {e or type(e).__name__} (nehme Minuten)")
+            return None
+        bars = decode_candles(raw, mts) if raw else []
+        self.mem[key] = bars
+        if f:
+            f.write_text(json.dumps(bars))
+        return bars
+
+    def hours(self, sym: str, start: float, end: float, ref: float) -> tuple[list[tuple], float]:
+        """Hourly bars for the finished months in [start, end], and up to when they reach."""
+        ds = duka_sym(sym)
+        if ds in CRYPTO:
+            return [], start
+        raw: list[list[int]] = []
+        d = datetime.fromtimestamp(start, timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        covered = d.timestamp()
+        while covered < end:
+            nxt = (d + timedelta(days=32)).replace(day=1)
+            if time.time() - nxt.timestamp() < 2 * 86400:
+                break  # month not finished yet: minutes from here on
+            got = self._month(ds, d.year, d.month)
+            if got is None:
+                break
+            raw += got
+            d, covered = nxt, nxt.timestamp()
+        div = self.scale(raw, ref)
+        return [(b[0], b[1] / div, b[2] / div, b[3] / div, b[4] / div) for b in raw
+                if start - 3600 <= b[0] <= end], max(start, covered)
+
     def _binance_day(self, pair: str, day_ts: int, now: float) -> list | None:
         """Crypto: Binance 1-minute candles (public market data, close to real time)."""
         bars: list = []
@@ -351,7 +396,7 @@ class Prices:
         sources = ["Dukascopy"] if out else []
         last = out[-1][0] if out else start
         recent = time.time() - end < 2 * 86400  # Yahoo only fills the newest hours (Dukascopy lags a bit)
-        if missing or not out or (recent and end - last > 3 * 3600 and end - start > 3 * 3600):
+        if recent and (missing or not out or (end - last > 3 * 3600 and end - start > 3 * 3600)):
             try:
                 y = self.yahoo(sym, last, end)
             except Exception as e:
@@ -440,6 +485,46 @@ def simulate(sig: dict, bars: list[tuple], events: list[list] | None = None, now
     if res["status"] == "stop" and res.get("be"):
         res["status"] = "breakeven"
     return res
+
+
+def mixed_bars(sig: dict, hbars: list[tuple], minutes, events: list | None = None,
+               spread: float | None = None) -> list[tuple]:
+    """Hourly bars, with minute bars only where the order inside the hour matters.
+
+    The signal's hour: if neither SL nor TP lies inside its range, nothing can have happened after the
+    entry either, so the entry is the signal price (inside that hour) and we go on hourly. Otherwise, and
+    for every later hour that touches both SL and TP (or holds a channel follow-up), minutes decide.
+    `minutes(a, b)` returns minute bars from a to b.
+    """
+    spread = default_spread(sig["symbol"]) if spread is None else spread
+    sl, tp, entry = sig["sl"], sig["tps"][-1], sig["said"]
+    ev_hours = {int(e[0]) // 3600 * 3600 for e in (events or []) if e[1] in ("close", "breakeven")}
+    be = any(e[1] == "breakeven" for e in (events or []))
+    h0 = int(sig["ts"]) // 3600 * 3600
+    out: list[tuple] = []
+    for t, o, h, lo, c in sorted(hbars):
+        if t < h0:
+            continue
+        levels = [sl, tp] + ([entry] if be else [])
+        touched = [x for x in levels if lo - spread <= x <= h + spread]
+        if t == h0:
+            if touched or t in ev_hours:
+                m = minutes(sig["ts"], t + 3600)
+                if m:
+                    out += m
+                    continue
+            px = min(max(entry, lo), h)  # the signal price, kept inside that hour's real range
+            out.append((int(sig["ts"]) // 60 * 60, px, px, px, px))
+            if touched:  # no minutes available: keep the hour's range (conservative: SL first)
+                out.append((int(sig["ts"]) // 60 * 60 + 60, px, h, lo, c))
+            continue
+        if len(touched) >= 2 or (touched and t in ev_hours):
+            m = minutes(t, t + 3600)
+            if m:
+                out += m
+                continue
+        out.append((t, o, h, lo, c))
+    return out
 
 
 def account(signals: list[dict], money: float = 1000.0, risk_pct: float = 1.0) -> dict:
@@ -602,9 +687,20 @@ class State:
         def one(s):
             now = time.time()
             res, src = {"status": "nodata"}, "keine"
+            sym, ref = s["symbol"], s["said"]
+            minutes = lambda a, b: prices.bars(sym, a, b, ref)[0]
             for days in (1, 3, 7, 15, 30):
                 end = min(now, s["ts"] + days * 86400 + 3600)
-                bars, src = prices.bars(s["symbol"], s["ts"], end, s["said"])
+                hb, covered = prices.hours(sym, s["ts"], end, ref)
+                if hb and covered > s["ts"] + 3600:
+                    bars = mixed_bars(s, hb, minutes, s["events"])
+                    src = "Dukascopy (Stunden, Minuten wo nötig)"
+                    if covered < end:  # the newest part: minutes
+                        more, src2 = prices.bars(sym, covered, end, ref)
+                        bars += [b for b in more if b[0] >= covered]
+                        src += " + " + src2
+                else:
+                    bars, src = prices.bars(sym, s["ts"], end, ref)
                 res = simulate(s, bars, s["events"], now=now)
                 if res["status"] in DONE or end >= now:
                     break
